@@ -1,0 +1,181 @@
+{
+  "format_version": "1.0",
+  "provider_schemas": {
+    "registry.terraform.io/hashicorp/fake": {
+      "provider": {
+        "version": 0,
+        "block": {
+          "attributes": {
+            "region": {
+              "type": "string",
+              "description": "Region to operate in.",
+              "description_kind": "plain",
+              "optional": true
+            }
+          },
+          "description_kind": "plain"
+        }
+      },
+      "resource_schemas": {
+        "fake_network": {
+          "version": 1,
+          "block": {
+            "attributes": {
+              "cidr_block": {
+                "type": "string",
+                "description": "The IPv4 CIDR block for the network.",
+                "description_kind": "plain",
+                "required": true
+              },
+              "name": {
+                "type": "string",
+                "description_kind": "plain",
+                "required": true
+              },
+              "enable_dns": {
+                "type": "bool",
+                "description_kind": "plain",
+                "optional": true
+              },
+              "tags": {
+                "type": ["map", "string"],
+                "description_kind": "plain",
+                "optional": true
+              },
+              "subnet_cidrs": {
+                "type": ["list", "string"],
+                "description_kind": "plain",
+                "optional": true
+              },
+              "routes": {
+                "type": ["set", ["object", { "destination": "string", "hop": "string" }]],
+                "description_kind": "plain",
+                "optional": true
+              },
+              "policy": {
+                "type": ["object", { "name": "string", "weight": "number" }, ["weight"]],
+                "description_kind": "plain",
+                "optional": true
+              },
+              "mixed": {
+                "type": ["tuple", ["string", "number", "bool"]],
+                "description_kind": "plain",
+                "optional": true
+              },
+              "metadata": {
+                "type": "dynamic",
+                "description_kind": "plain",
+                "optional": true
+              },
+              "id": {
+                "type": "string",
+                "description": "Unique identifier of the network.",
+                "description_kind": "plain",
+                "optional": true,
+                "computed": true
+              },
+              "arn": {
+                "type": "string",
+                "description_kind": "plain",
+                "computed": true
+              },
+              "default_route_table_id": {
+                "type": "string",
+                "description_kind": "plain",
+                "optional": true,
+                "computed": true
+              },
+              "secret": {
+                "type": "string",
+                "description_kind": "plain",
+                "optional": true,
+                "sensitive": true
+              },
+              "legacy_name": {
+                "type": "string",
+                "description_kind": "plain",
+                "optional": true,
+                "deprecated": true
+              },
+              "filters": {
+                "description_kind": "plain",
+                "optional": true,
+                "nested_type": {
+                  "nesting_mode": "list",
+                  "attributes": {
+                    "field": {
+                      "type": "string",
+                      "description_kind": "plain",
+                      "required": true
+                    },
+                    "values": {
+                      "type": ["list", "string"],
+                      "description_kind": "plain",
+                      "required": true
+                    }
+                  }
+                }
+              }
+            },
+            "block_types": {
+              "ingress": {
+                "nesting_mode": "set",
+                "block": {
+                  "attributes": {
+                    "from_port": {
+                      "type": "number",
+                      "description_kind": "plain",
+                      "required": true
+                    },
+                    "protocol": {
+                      "type": "string",
+                      "description_kind": "plain",
+                      "optional": true
+                    }
+                  },
+                  "description_kind": "plain"
+                }
+              },
+              "timeouts": {
+                "nesting_mode": "single",
+                "block": {
+                  "attributes": {
+                    "create": {
+                      "type": "string",
+                      "description_kind": "plain",
+                      "optional": true
+                    }
+                  },
+                  "description_kind": "plain"
+                },
+                "max_items": 1
+              }
+            },
+            "description": "Manages a fake network.",
+            "description_kind": "plain"
+          }
+        }
+      },
+      "data_source_schemas": {
+        "fake_zones": {
+          "version": 0,
+          "block": {
+            "attributes": {
+              "state": {
+                "type": "string",
+                "description_kind": "plain",
+                "optional": true
+              },
+              "names": {
+                "type": ["list", "string"],
+                "description_kind": "plain",
+                "computed": true
+              }
+            },
+            "description_kind": "plain"
+          }
+        }
+      }
+    }
+  }
+}

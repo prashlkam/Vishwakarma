@@ -1,0 +1,369 @@
+{
+  "version": 1,
+  "name": "three-tier-vpc",
+  "terraform": {
+    "requiredVersion": ">= 1.5.0"
+  },
+  "providers": [
+    {
+      "name": "aws",
+      "source": "hashicorp/aws",
+      "version": "~> 5.0",
+      "config": {
+        "region": { "kind": "variable", "name": "region" }
+      }
+    }
+  ],
+  "groups": [
+    { "id": "g-net", "name": "networking" },
+    { "id": "g-compute", "name": "compute" },
+    { "id": "g-storage", "name": "storage" }
+  ],
+  "variables": [
+    {
+      "name": "region",
+      "type": "string",
+      "description": "AWS region to deploy into.",
+      "default": { "kind": "literal", "value": "ap-south-1" }
+    },
+    {
+      "name": "vpc_cidr",
+      "type": "string",
+      "description": "CIDR block for the VPC.",
+      "default": { "kind": "literal", "value": "10.0.0.0/16" }
+    },
+    {
+      "name": "environment",
+      "type": "string",
+      "description": "Deployment environment name, used for tagging."
+    },
+    {
+      "name": "instance_type",
+      "type": "string",
+      "description": "EC2 instance type for the web tier.",
+      "default": { "kind": "literal", "value": "t3.micro" }
+    },
+    {
+      "name": "ami_id",
+      "type": "string",
+      "description": "AMI to launch the web tier from."
+    }
+  ],
+  "locals": [
+    {
+      "name": "common_tags",
+      "value": {
+        "kind": "expression",
+        "expr": "{\n  Environment = var.environment\n  ManagedBy   = \"terraform\"\n}"
+      }
+    }
+  ],
+  "nodes": [
+    {
+      "id": "n-vpc",
+      "kind": "resource",
+      "type": "aws_vpc",
+      "name": "main",
+      "groupId": "g-net",
+      "position": { "x": 0, "y": 0 },
+      "attributes": {
+        "cidr_block": { "kind": "variable", "name": "vpc_cidr" },
+        "enable_dns_hostnames": { "kind": "literal", "value": true },
+        "enable_dns_support": { "kind": "literal", "value": true },
+        "tags": {
+          "kind": "expression",
+          "expr": "merge(local.common_tags, { Name = \"main\" })"
+        }
+      }
+    },
+    {
+      "id": "n-igw",
+      "kind": "resource",
+      "type": "aws_internet_gateway",
+      "name": "main",
+      "groupId": "g-net",
+      "position": { "x": 0, "y": 160 },
+      "attributes": {
+        "tags": {
+          "kind": "expression",
+          "expr": "merge(local.common_tags, { Name = \"main\" })"
+        }
+      }
+    },
+    {
+      "id": "n-subnet-public",
+      "kind": "resource",
+      "type": "aws_subnet",
+      "name": "public",
+      "groupId": "g-net",
+      "position": { "x": 260, "y": 0 },
+      "attributes": {
+        "availability_zone": { "kind": "expression", "expr": "data.aws_availability_zones.available.names[0]" },
+        "cidr_block": { "kind": "expression", "expr": "cidrsubnet(var.vpc_cidr, 8, 0)" },
+        "map_public_ip_on_launch": { "kind": "literal", "value": true },
+        "tags": {
+          "kind": "expression",
+          "expr": "merge(local.common_tags, { Name = \"public\" })"
+        }
+      }
+    },
+    {
+      "id": "n-subnet-private",
+      "kind": "resource",
+      "type": "aws_subnet",
+      "name": "private",
+      "groupId": "g-net",
+      "position": { "x": 260, "y": 160 },
+      "attributes": {
+        "availability_zone": { "kind": "expression", "expr": "data.aws_availability_zones.available.names[1]" },
+        "cidr_block": { "kind": "expression", "expr": "cidrsubnet(var.vpc_cidr, 8, 1)" },
+        "tags": {
+          "kind": "expression",
+          "expr": "merge(local.common_tags, { Name = \"private\" })"
+        }
+      }
+    },
+    {
+      "id": "n-azs",
+      "kind": "data",
+      "type": "aws_availability_zones",
+      "name": "available",
+      "groupId": "g-net",
+      "position": { "x": -260, "y": 0 },
+      "attributes": {
+        "state": { "kind": "literal", "value": "available" }
+      }
+    },
+    {
+      "id": "n-rt-public",
+      "kind": "resource",
+      "type": "aws_route_table",
+      "name": "public",
+      "groupId": "g-net",
+      "position": { "x": 520, "y": 0 },
+      "attributes": {
+        "tags": {
+          "kind": "expression",
+          "expr": "merge(local.common_tags, { Name = \"public\" })"
+        }
+      },
+      "blocks": {
+        "route": [
+          {
+            "attributes": {
+              "cidr_block": { "kind": "literal", "value": "0.0.0.0/0" },
+              "gateway_id": { "kind": "reference", "traversal": ["aws_internet_gateway", "main", "id"] }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "n-rta-public",
+      "kind": "resource",
+      "type": "aws_route_table_association",
+      "name": "public",
+      "groupId": "g-net",
+      "position": { "x": 780, "y": 0 },
+      "attributes": {}
+    },
+    {
+      "id": "n-sg-web",
+      "kind": "resource",
+      "type": "aws_security_group",
+      "name": "web",
+      "groupId": "g-net",
+      "position": { "x": 520, "y": 300 },
+      "attributes": {
+        "name": { "kind": "literal", "value": "web" },
+        "description": { "kind": "literal", "value": "Allow inbound HTTPS and all outbound traffic." },
+        "tags": {
+          "kind": "expression",
+          "expr": "merge(local.common_tags, { Name = \"web\" })"
+        }
+      },
+      "blocks": {
+        "ingress": [
+          {
+            "attributes": {
+              "description": { "kind": "literal", "value": "HTTPS from anywhere" },
+              "from_port": { "kind": "literal", "value": 443 },
+              "to_port": { "kind": "literal", "value": 443 },
+              "protocol": { "kind": "literal", "value": "tcp" },
+              "cidr_blocks": { "kind": "literal", "value": ["0.0.0.0/0"] }
+            }
+          }
+        ],
+        "egress": [
+          {
+            "attributes": {
+              "description": { "kind": "literal", "value": "All outbound" },
+              "from_port": { "kind": "literal", "value": 0 },
+              "to_port": { "kind": "literal", "value": 0 },
+              "protocol": { "kind": "literal", "value": "-1" },
+              "cidr_blocks": { "kind": "literal", "value": ["0.0.0.0/0"] }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "n-instance",
+      "kind": "resource",
+      "type": "aws_instance",
+      "name": "web",
+      "groupId": "g-compute",
+      "position": { "x": 1040, "y": 160 },
+      "attributes": {
+        "ami": { "kind": "variable", "name": "ami_id" },
+        "instance_type": { "kind": "variable", "name": "instance_type" },
+        "vpc_security_group_ids": {
+          "kind": "expression",
+          "expr": "[aws_security_group.web.id]"
+        },
+        "tags": {
+          "kind": "expression",
+          "expr": "merge(local.common_tags, { Name = \"web\" })"
+        }
+      },
+      "meta": {
+        "lifecycle": {
+          "createBeforeDestroy": true,
+          "ignoreChanges": ["ami"]
+        }
+      }
+    },
+    {
+      "id": "n-bucket",
+      "kind": "resource",
+      "type": "aws_s3_bucket",
+      "name": "assets",
+      "groupId": "g-storage",
+      "position": { "x": 1040, "y": 400 },
+      "attributes": {
+        "bucket": {
+          "kind": "expression",
+          "expr": "\"${var.environment}-assets\""
+        },
+        "tags": {
+          "kind": "expression",
+          "expr": "merge(local.common_tags, { Name = \"assets\" })"
+        }
+      }
+    },
+    {
+      "id": "n-bucket-versioning",
+      "kind": "resource",
+      "type": "aws_s3_bucket_versioning",
+      "name": "assets",
+      "groupId": "g-storage",
+      "position": { "x": 1300, "y": 400 },
+      "attributes": {},
+      "blocks": {
+        "versioning_configuration": [
+          {
+            "attributes": {
+              "status": { "kind": "literal", "value": "Enabled" }
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e-igw-vpc",
+      "source": "n-igw",
+      "target": "n-vpc",
+      "kind": "attribute",
+      "sourceAttr": "vpc_id",
+      "targetAttr": "id"
+    },
+    {
+      "id": "e-subnet-public-vpc",
+      "source": "n-subnet-public",
+      "target": "n-vpc",
+      "kind": "attribute",
+      "sourceAttr": "vpc_id",
+      "targetAttr": "id"
+    },
+    {
+      "id": "e-subnet-private-vpc",
+      "source": "n-subnet-private",
+      "target": "n-vpc",
+      "kind": "attribute",
+      "sourceAttr": "vpc_id",
+      "targetAttr": "id"
+    },
+    {
+      "id": "e-rt-vpc",
+      "source": "n-rt-public",
+      "target": "n-vpc",
+      "kind": "attribute",
+      "sourceAttr": "vpc_id",
+      "targetAttr": "id"
+    },
+    {
+      "id": "e-rta-subnet",
+      "source": "n-rta-public",
+      "target": "n-subnet-public",
+      "kind": "attribute",
+      "sourceAttr": "subnet_id",
+      "targetAttr": "id"
+    },
+    {
+      "id": "e-rta-rt",
+      "source": "n-rta-public",
+      "target": "n-rt-public",
+      "kind": "attribute",
+      "sourceAttr": "route_table_id",
+      "targetAttr": "id"
+    },
+    {
+      "id": "e-sg-vpc",
+      "source": "n-sg-web",
+      "target": "n-vpc",
+      "kind": "attribute",
+      "sourceAttr": "vpc_id",
+      "targetAttr": "id"
+    },
+    {
+      "id": "e-instance-subnet",
+      "source": "n-instance",
+      "target": "n-subnet-public",
+      "kind": "attribute",
+      "sourceAttr": "subnet_id",
+      "targetAttr": "id"
+    },
+    {
+      "id": "e-versioning-bucket",
+      "source": "n-bucket-versioning",
+      "target": "n-bucket",
+      "kind": "attribute",
+      "sourceAttr": "bucket",
+      "targetAttr": "id"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "vpc_id",
+      "description": "ID of the VPC.",
+      "value": { "kind": "reference", "traversal": ["aws_vpc", "main", "id"] }
+    },
+    {
+      "name": "public_subnet_id",
+      "description": "ID of the public subnet.",
+      "value": { "kind": "reference", "traversal": ["aws_subnet", "public", "id"] }
+    },
+    {
+      "name": "web_public_ip",
+      "description": "Public IP address of the web instance.",
+      "value": { "kind": "reference", "traversal": ["aws_instance", "web", "public_ip"] }
+    },
+    {
+      "name": "assets_bucket",
+      "description": "Name of the assets bucket.",
+      "value": { "kind": "reference", "traversal": ["aws_s3_bucket", "assets", "bucket"] }
+    }
+  ]
+}

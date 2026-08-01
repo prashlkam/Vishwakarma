@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "name": "raw-escape-hatch",
+  "terraform": {
+    "requiredVersion": ">= 1.5.0"
+  },
+  "providers": [
+    {
+      "name": "aws",
+      "source": "hashicorp/aws",
+      "version": "~> 5.0",
+      "config": {
+        "region": { "kind": "literal", "value": "ap-south-1" }
+      }
+    }
+  ],
+  "variables": [
+    {
+      "name": "ingress_ports",
+      "type": "list(number)",
+      "description": "TCP ports to open to the VPC.",
+      "default": { "kind": "literal", "value": [80, 443] }
+    },
+    {
+      "name": "bucket_names",
+      "type": "set(string)",
+      "description": "Buckets to create.",
+      "default": { "kind": "literal", "value": ["logs", "artifacts"] }
+    }
+  ],
+  "nodes": [
+    {
+      "id": "n-vpc",
+      "kind": "resource",
+      "type": "aws_vpc",
+      "name": "main",
+      "position": { "x": 0, "y": 0 },
+      "attributes": {
+        "cidr_block": { "kind": "literal", "value": "10.0.0.0/16" }
+      }
+    },
+    {
+      "id": "n-sg",
+      "kind": "resource",
+      "type": "aws_security_group",
+      "name": "web",
+      "mode": "raw",
+      "position": { "x": 260, "y": 0 },
+      "raw": "name        = \"web\"\ndescription = \"Ports opened via a dynamic block, which has no visual form.\"\nvpc_id      = aws_vpc.main.id\n\ndynamic \"ingress\" {\n  for_each = var.ingress_ports\n  content {\n    from_port   = ingress.value\n    to_port     = ingress.value\n    protocol    = \"tcp\"\n    cidr_blocks = [aws_vpc.main.cidr_block]\n  }\n}",
+      "meta": {
+        "dependsOn": ["n-vpc"]
+      }
+    },
+    {
+      "id": "n-buckets",
+      "kind": "resource",
+      "type": "aws_s3_bucket",
+      "name": "managed",
+      "position": { "x": 520, "y": 0 },
+      "attributes": {
+        "bucket": { "kind": "expression", "expr": "each.value" }
+      },
+      "meta": {
+        "forEach": { "kind": "variable", "name": "bucket_names" }
+      }
+    }
+  ],
+  "edges": [],
+  "outputs": [
+    {
+      "name": "security_group_id",
+      "description": "ID of the web security group.",
+      "value": { "kind": "reference", "traversal": ["aws_security_group", "web", "id"] }
+    }
+  ]
+}
