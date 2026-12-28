@@ -194,29 +194,45 @@ func (b *Block) BlockTypeByName(name string) (BlockType, bool) {
 	return BlockType{}, false
 }
 
-// reservedAttribute reports whether Terraform itself owns an attribute name,
-// regardless of what the provider's schema claims about it.
+// reservedAttribute reports whether Terraform itself owns a top-level attribute
+// name, regardless of what the provider's schema claims about it.
 //
 // The legacy SDK marks "id" as optional+computed on essentially every resource
 // it defines, so taking the schema at face value would put an "id" field in
 // every form. Terraform always assigns the identifier itself. This is an
 // SDK-wide artifact rather than any one provider's quirk, so filtering it here
 // keeps the pipeline provider-agnostic.
-func reservedAttribute(name string) bool { return name == "id" }
+//
+// A provider that requires an id, or takes one it never computes, does mean it
+// as an argument: several data sources look things up that way.
+func reservedAttribute(a Attribute) bool { return a.Name == "id" && a.Computed }
 
-// SettableAttributes returns the attributes a user may assign, in emission
-// order: required first, then optional, each alphabetically.
+// SettableAttributes returns the attributes a user may assign on a resource or
+// data source, in emission order: required first, then optional, each
+// alphabetically. For a nested block use BlockType.SettableAttributes, since the
+// reserved names only apply at the top level.
 //
 // Terraform's JSON gives attributes as an unordered map, so there is no
 // "schema order" to preserve — this imposes one, and it has to be stable or
 // generated files churn between runs.
 func (b *Block) SettableAttributes() []Attribute {
+	return b.settable(reservedAttribute)
+}
+
+// SettableAttributes returns the attributes a user may assign inside the nested
+// block, in emission order. Nothing is reserved here: an "id" in a nested block
+// is an ordinary argument, such as the rule id of an S3 lifecycle rule.
+func (bt BlockType) SettableAttributes() []Attribute {
+	return bt.Block.settable(func(Attribute) bool { return false })
+}
+
+func (b *Block) settable(skip func(Attribute) bool) []Attribute {
 	if b == nil {
 		return nil
 	}
 	var required, optional []Attribute
 	for _, a := range b.Attributes {
-		if reservedAttribute(a.Name) {
+		if skip(a) {
 			continue
 		}
 		switch {
@@ -331,17 +347,58 @@ func (ps *ProviderSchema) BlockFor(kind graph.NodeKind, typeName string) (*Block
 	return rs.Block, true
 }
 
-// AttributeOrder implements codegen.AttributeOrdering, so generated resources
+// AttributeOrder is the order codegen writes a type's attributes in, so resources
 // list their required arguments first instead of alphabetically.
 func (ps *ProviderSchema) AttributeOrder(kind graph.NodeKind, typeName string) []string {
 	block, ok := ps.BlockFor(kind, typeName)
 	if !ok {
 		return nil
 	}
-	attrs := block.SettableAttributes()
+	return names(block.SettableAttributes())
+}
+
+// NestedAttributeOrder is AttributeOrder for the nested block at a path of
+// block names, such as ["root_block_device"].
+func (ps *ProviderSchema) NestedAttributeOrder(kind graph.NodeKind, typeName string, path []string) []string {
+	block, ok := ps.BlockFor(kind, typeName)
+	if !ok || len(path) == 0 {
+		return nil
+	}
+	var bt BlockType
+	for _, name := range path {
+		if bt, ok = block.BlockTypeByName(name); !ok {
+			return nil
+		}
+		block = bt.Block
+	}
+	return names(bt.SettableAttributes())
+}
+
+func names(attrs []Attribute) []string {
 	out := make([]string, len(attrs))
 	for i, a := range attrs {
 		out[i] = a.Name
 	}
 	return out
+}
+
+// AttributeIsList tells codegen which attributes hold a list, so edges into one
+// are written as a list. known is false when the schema does not
+// describe the attribute or leaves its type open.
+func (ps *ProviderSchema) AttributeIsList(kind graph.NodeKind, typeName, attr string) (isList, known bool) {
+	block, ok := ps.BlockFor(kind, typeName)
+	if !ok {
+		return false, false
+	}
+	a, ok := block.AttributeByName(attr)
+	if !ok {
+		return false, false
+	}
+	if a.NestedType != nil {
+		return a.NestedType.NestingMode == NestingList || a.NestedType.NestingMode == NestingSet, true
+	}
+	if a.Type == nil || a.Type.Kind == TypeDynamic {
+		return false, false
+	}
+	return a.Type.Kind == TypeList || a.Type.Kind == TypeSet || a.Type.Kind == TypeTuple, true
 }

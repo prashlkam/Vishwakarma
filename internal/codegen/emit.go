@@ -65,7 +65,7 @@ func (g *generator) emitNode(body *hclwrite.Body, r resolved) error {
 	case graph.KindModule:
 		block = body.AppendNewBlock("module", []string{n.Name})
 	default:
-		return fmt.Errorf("node %s: unknown kind %q", n.ID, n.Kind)
+		return &NodeError{n.ID, fmt.Errorf("unknown kind %q", n.Kind)}
 	}
 	nb := block.Body()
 
@@ -73,18 +73,18 @@ func (g *generator) emitNode(body *hclwrite.Body, r resolved) error {
 	// they change how everything below them is read.
 	if n.Meta.Count != nil {
 		if err := setAttribute(nb, "count", *n.Meta.Count); err != nil {
-			return fmt.Errorf("node %s: %w", n.ID, err)
+			return &NodeError{n.ID, err}
 		}
 	}
 	if n.Meta.ForEach != nil {
 		if err := setAttribute(nb, "for_each", *n.Meta.ForEach); err != nil {
-			return fmt.Errorf("node %s: %w", n.ID, err)
+			return &NodeError{n.ID, err}
 		}
 	}
 	if n.Meta.Provider != "" {
 		toks, err := exprTokens(n.Meta.Provider)
 		if err != nil {
-			return fmt.Errorf("node %s: provider: %w", n.ID, err)
+			return &NodeError{n.ID, fmt.Errorf("provider: %w", err)}
 		}
 		nb.SetAttributeRaw("provider", toks)
 	}
@@ -96,12 +96,12 @@ func (g *generator) emitNode(body *hclwrite.Body, r resolved) error {
 		// The escape hatch: the body is the user's, verbatim. hclwrite
 		// re-indents it on output, so it still lands formatted.
 		if err := appendRawBody(nb, n.Raw); err != nil {
-			return fmt.Errorf("node %s: %w", n.ID, err)
+			return &NodeError{n.ID, err}
 		}
 		// depends_on and lifecycle still apply to raw nodes — they come from
 		// the graph, not the body.
 		if err := emitTrailer(nb, r, true); err != nil {
-			return fmt.Errorf("node %s: %w", n.ID, err)
+			return &NodeError{n.ID, err}
 		}
 		return nil
 	}
@@ -110,24 +110,24 @@ func (g *generator) emitNode(body *hclwrite.Body, r resolved) error {
 	names := orderAttributes(r.attrs, canonical)
 	for _, name := range names {
 		if err := setAttribute(nb, name, r.attrs[name]); err != nil {
-			return fmt.Errorf("node %s: %w", n.ID, err)
+			return &NodeError{n.ID, err}
 		}
 	}
 
 	// depends_on is an attribute, so it stays with the attribute list rather
 	// than floating after the nested blocks.
 	if err := setAddressList(nb, "depends_on", r.dependsOn); err != nil {
-		return fmt.Errorf("node %s: %w", n.ID, err)
+		return &NodeError{n.ID, err}
 	}
 	hasContent := len(names) > 0 || len(r.dependsOn) > 0
 
-	if err := emitNestedBlocks(nb, n.Blocks, hasContent); err != nil {
-		return fmt.Errorf("node %s: %w", n.ID, err)
+	if err := emitNestedBlocks(nb, n.Blocks, hasContent, g.nestedOrder(n)); err != nil {
+		return &NodeError{n.ID, err}
 	}
 	hasContent = hasContent || len(n.Blocks) > 0
 
 	if err := emitLifecycle(nb, n.Meta.Lifecycle, hasContent); err != nil {
-		return fmt.Errorf("node %s: %w", n.ID, err)
+		return &NodeError{n.ID, err}
 	}
 	return nil
 }
@@ -152,7 +152,10 @@ func emitTrailer(body *hclwrite.Body, r resolved, hasContent bool) error {
 // precededByContent tells it whether the body already has attributes above, so
 // a blank line can separate them. Hand-written HCL always has that break, and
 // its absence is the most obvious tell that a file was machine-generated.
-func emitNestedBlocks(body *hclwrite.Body, blocks map[string][]graph.Block, precededByContent bool) error {
+//
+// order gives the attribute order for a block, by the block names leading to it.
+// A dynamic block counts as the block it generates, and so does its content.
+func emitNestedBlocks(body *hclwrite.Body, blocks map[string][]graph.Block, precededByContent bool, order func(path []string) []string, path ...string) error {
 	types := make([]string, 0, len(blocks))
 	for t := range blocks {
 		types = append(types, t)
@@ -168,15 +171,45 @@ func emitNestedBlocks(body *hclwrite.Body, blocks map[string][]graph.Block, prec
 
 			nested := body.AppendNewBlock(t, b.Labels)
 			nb := nested.Body()
-			names := orderAttributes(b.Attributes, nil)
+			if t == "dynamic" && len(b.Labels) == 1 {
+				if err := emitDynamic(nb, b, order, append(path[:len(path):len(path)], b.Labels[0])); err != nil {
+					return fmt.Errorf("block %q: %w", t, err)
+				}
+				continue
+			}
+			here := append(path[:len(path):len(path)], t)
+			names := orderAttributes(b.Attributes, order(here))
 			for _, name := range names {
 				if err := setAttribute(nb, name, b.Attributes[name]); err != nil {
 					return fmt.Errorf("block %q: %w", t, err)
 				}
 			}
-			if err := emitNestedBlocks(nb, b.Blocks, len(names) > 0); err != nil {
+			if err := emitNestedBlocks(nb, b.Blocks, len(names) > 0, order, here...); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// emitDynamic writes the inside of a dynamic block. path names the block it
+// generates.
+func emitDynamic(body *hclwrite.Body, b graph.Block, order func([]string) []string, path []string) error {
+	for _, name := range orderAttributes(b.Attributes, []string{"for_each", "iterator", "labels"}) {
+		if err := setAttribute(body, name, b.Attributes[name]); err != nil {
+			return err
+		}
+	}
+	for _, content := range b.Blocks["content"] {
+		nb := body.AppendNewBlock("content", nil).Body()
+		names := orderAttributes(content.Attributes, order(path))
+		for _, name := range names {
+			if err := setAttribute(nb, name, content.Attributes[name]); err != nil {
+				return err
+			}
+		}
+		if err := emitNestedBlocks(nb, content.Blocks, len(names) > 0, order, path...); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -223,6 +256,28 @@ func appendRawBody(body *hclwrite.Body, raw string) error {
 	body.AppendUnstructuredTokens(parsed.Body().BuildTokens(nil))
 	return nil
 }
+
+// appendExtra writes verbatim top-level blocks.
+func appendExtra(body *hclwrite.Body, x graph.Extra) error {
+	parsed, diags := hclwrite.ParseConfig([]byte(x.HCL), "extra.hcl", hcl.InitialPos)
+	if diags.HasErrors() {
+		return fmt.Errorf("extra block %s: %s", x.ID, diags.Error())
+	}
+	if len(parsed.Body().Attributes()) > 0 {
+		return fmt.Errorf("extra block %s: only blocks can appear at the top level of a file", x.ID)
+	}
+	return appendRawBody(body, strings.Trim(x.HCL, "\n"))
+}
+
+// nestedOrder looks up attribute orders for a node's nested blocks.
+func (g *generator) nestedOrder(n graph.Node) func([]string) []string {
+	if g.opts.Ordering == nil {
+		return noOrder
+	}
+	return func(path []string) []string { return g.opts.Ordering.NestedAttributeOrder(n, path) }
+}
+
+func noOrder([]string) []string { return nil }
 
 // emitTerraformBlock writes the terraform settings block, including
 // required_providers assembled from the project's provider list.
@@ -276,6 +331,9 @@ func (g *generator) emitProvider(body *hclwrite.Body, pc graph.ProviderConfig) e
 		if err := setAttribute(pb, name, pc.Config[name]); err != nil {
 			return fmt.Errorf("provider %q: %w", pc.Name, err)
 		}
+	}
+	if err := emitNestedBlocks(pb, pc.Blocks, pc.Alias != "" || len(pc.Config) > 0, noOrder); err != nil {
+		return fmt.Errorf("provider %q: %w", pc.Name, err)
 	}
 	return nil
 }

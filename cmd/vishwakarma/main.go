@@ -2,34 +2,44 @@
 package main
 
 import (
-	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
-	"strings"
 
 	"github.com/prashanth/vishwakarma/internal/codegen"
+	"github.com/prashanth/vishwakarma/internal/export"
 	"github.com/prashanth/vishwakarma/internal/graph"
+	"github.com/prashanth/vishwakarma/internal/schema"
 )
 
 // version is overridden at build time via -ldflags.
 var version = "dev"
 
+// defaultProject is the document used when none is named.
+const defaultProject = ".vishwakarma.json"
+
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "vishwakarma: "+err.Error())
+		if !errors.Is(err, errReported) {
+			fmt.Fprintln(os.Stderr, "vishwakarma: "+err.Error())
+		}
 		os.Exit(1)
 	}
 }
 
 func run(args []string) error {
 	if len(args) == 0 {
-		usage()
-		return fmt.Errorf("no command given")
+		return cmdServe(nil)
 	}
 	switch args[0] {
+	case "serve":
+		return cmdServe(args[1:])
+	case "import":
+		return cmdImport(args[1:])
+	case "suggest":
+		return cmdSuggest(args[1:])
 	case "export":
 		return cmdExport(args[1:])
 	case "validate":
@@ -52,8 +62,12 @@ func usage() {
 	fmt.Fprint(os.Stderr, `vishwakarma — visual designer for Terraform
 
 Usage:
+  vishwakarma [serve] [<file.json>]                      Open the canvas in a browser
   vishwakarma export   --graph <file.json> --out <dir>   Generate .tf files
   vishwakarma validate --graph <file.json>               Check a graph document
+                       [--terraform]                     ...using terraform validate
+  vishwakarma import   --dir <dir> --out <file.json>     Read .tf files into a graph document
+  vishwakarma suggest  --graph <file.json> <node> <node> Suggest how to connect two nodes
   vishwakarma schema   <fetch|list|show> ...             Manage provider schemas
   vishwakarma version
 
@@ -69,6 +83,8 @@ func cmdExport(args []string) error {
 	singleFile := fs.Bool("single-file", false, "write everything to main.tf instead of splitting by convention")
 	noHeader := fs.Bool("no-header", false, "omit the generated-by header comment")
 	stdout := fs.Bool("stdout", false, "print generated files instead of writing them")
+	showDiff := fs.Bool("diff", false, "show what would change in --out instead of writing it")
+	force := fs.Bool("force", false, "overwrite files even if they were edited since they were generated")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -81,10 +97,10 @@ func cmdExport(args []string) error {
 		return err
 	}
 
-	result, err := codegen.Generate(p, codegen.Options{
-		SingleFile: *singleFile,
-		OmitHeader: *noHeader,
-	})
+	opts, _ := schemaOptions(p)
+	opts.SingleFile = *singleFile
+	opts.OmitHeader = *noHeader
+	result, err := codegen.Generate(p, opts)
 	if err != nil {
 		return err
 	}
@@ -108,72 +124,65 @@ func cmdExport(args []string) error {
 		return nil
 	}
 
-	if err := os.MkdirAll(*outDir, 0o755); err != nil {
-		return err
-	}
-	for _, f := range result.Files {
-		path := filepath.Join(*outDir, f.Name)
-		if err := os.WriteFile(path, f.Content, 0o644); err != nil {
-			return fmt.Errorf("writing %s: %w", path, err)
-		}
-		fmt.Printf("wrote %s (%d bytes)\n", path, len(f.Content))
-	}
-	return nil
-}
-
-func cmdValidate(args []string) error {
-	fs := flag.NewFlagSet("validate", flag.ContinueOnError)
-	graphPath := fs.String("graph", "", "path to the graph document (.json)")
-	asJSON := fs.Bool("json", false, "emit machine-readable diagnostics")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if *graphPath == "" {
-		return fmt.Errorf("validate: --graph is required")
-	}
-
-	p, err := graph.LoadFile(*graphPath)
-	if err != nil {
-		return err
-	}
-
-	verr := p.Validate()
-	if *asJSON {
-		var errs graph.ValidationErrors
-		if verr != nil {
-			var ok bool
-			if errs, ok = verr.(graph.ValidationErrors); !ok {
-				errs = graph.ValidationErrors{{Message: verr.Error()}}
-			}
-		}
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(map[string]any{"valid": verr == nil, "diagnostics": errs}); err != nil {
+	if *showDiff {
+		changes, err := export.Plan(*outDir, result.Files)
+		if err != nil {
 			return err
 		}
-		if verr != nil {
-			os.Exit(1)
+		for _, c := range changes {
+			if c.NeedsConfirm {
+				fmt.Fprintf(os.Stderr, "note: %s was edited since it was last generated\n", c.Name)
+			}
+			fmt.Print(c.Diff)
 		}
 		return nil
 	}
 
-	if verr != nil {
-		if errs, ok := verr.(graph.ValidationErrors); ok {
-			msgs := make([]string, len(errs))
-			for i, e := range errs {
-				msgs[i] = "  - " + e.Error()
-			}
-			sort.Strings(msgs)
-			return fmt.Errorf("graph is invalid:\n%s", strings.Join(msgs, "\n"))
-		}
-		return verr
+	changes, err := export.Apply(*outDir, result.Files, export.Options{Force: *force})
+	var confirm *export.ConfirmError
+	if errors.As(err, &confirm) {
+		return fmt.Errorf("export: %w\nReview the changes with --diff, then use --force to go ahead", err)
 	}
-
-	// Generation exercises code paths Validate does not, such as expression
-	// parsing, so a graph is only really valid if it also generates.
-	if _, err := codegen.Generate(p, codegen.Options{}); err != nil {
+	if err != nil {
 		return err
 	}
-	fmt.Printf("%s is valid (%d nodes, %d edges)\n", *graphPath, len(p.Nodes), len(p.Edges))
+	written := 0
+	for _, c := range changes {
+		path := filepath.Join(*outDir, c.Name)
+		switch c.Status {
+		case export.Unchanged:
+			continue
+		case export.Stale, export.StaleEdited:
+			fmt.Printf("removed %s (no longer part of the project)\n", path)
+		default:
+			fmt.Printf("wrote %s\n", path)
+		}
+		written++
+	}
+	if written == 0 {
+		fmt.Println("everything is up to date")
+	}
 	return nil
+}
+
+// schemaOptions fills in what cached provider schemas know about the project:
+// attribute order, and which attributes hold lists. It returns the schemas too.
+//
+// A missing schema is not an error, but it does change the output, so it is
+// always mentioned along with the command that fixes it.
+func schemaOptions(p *graph.Project) (codegen.Options, schema.ProjectSchemas) {
+	cache, err := schema.NewCache("")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "note: provider schemas unavailable: %v\n", err)
+		return codegen.Options{}, nil
+	}
+	schemas, missing := cache.LoadProject(p)
+	for _, m := range missing {
+		if errors.Is(m.Err, schema.ErrNotCached) {
+			fmt.Fprintf(os.Stderr, "note: no cached schema for %s, so validate cannot check its nodes, and export orders attributes alphabetically and does not recognise list attributes. Fetch it with: vishwakarma schema fetch %q\n", m.Ref, m.Ref)
+		} else {
+			fmt.Fprintf(os.Stderr, "note: ignoring the schema for %s: %v\n", m.Ref, m.Err)
+		}
+	}
+	return codegen.Options{Ordering: schemas, Typing: schemas}, schemas
 }

@@ -424,3 +424,61 @@ func errorsAs[T error](err error, target *T) bool {
 	}
 	return false
 }
+
+// A data source that looks things up by id needs it, so it is not reserved.
+func TestRequiredIDIsSettable(t *testing.T) {
+	b := &Block{Attributes: []Attribute{{Name: "id", Required: true}}}
+	if got := b.SettableAttributes(); len(got) != 1 {
+		t.Errorf("SettableAttributes() = %+v, want id", got)
+	}
+}
+
+func TestNestedAttributeOrder(t *testing.T) {
+	ps := loadFixture(t)
+	if got := ps.NestedAttributeOrder(graph.KindResource, "fake_network", []string{"ingress"}); strings.Join(got, ",") != "from_port,protocol" {
+		t.Errorf("ingress order = %v", got)
+	}
+	if got := ps.NestedAttributeOrder(graph.KindResource, "fake_network", []string{"ingress", "nope"}); got != nil {
+		t.Errorf("unknown path = %v, want nil", got)
+	}
+}
+
+// Only the top-level id belongs to Terraform. In a nested block it is an
+// ordinary argument — an S3 lifecycle rule requires one.
+func TestNestedBlockIDIsSettable(t *testing.T) {
+	id := Attribute{Name: "id", Type: &Type{Kind: TypeString}, Required: true}
+	rule := BlockType{Name: "rule", NestingMode: NestingList, Block: &Block{Attributes: []Attribute{id}}}
+
+	if got := rule.SettableAttributes(); len(got) != 1 || got[0].Name != "id" {
+		t.Errorf("nested SettableAttributes() = %+v, want id", got)
+	}
+	computed := Attribute{Name: "id", Type: id.Type, Optional: true, Computed: true}
+	if got := (&Block{Attributes: []Attribute{computed}}).SettableAttributes(); len(got) != 0 {
+		t.Errorf("top-level SettableAttributes() = %+v, want none", got)
+	}
+}
+
+func TestAttributeIsList(t *testing.T) {
+	ps := loadFixture(t)
+	cases := []struct {
+		attr          string
+		isList, known bool
+	}{
+		{"subnet_cidrs", true, true}, // list
+		{"routes", true, true},       // set
+		{"filters", true, true},      // nested attributes
+		{"name", false, true},
+		{"tags", false, true},      // map
+		{"metadata", false, false}, // dynamic
+		{"missing", false, false},
+	}
+	for _, tc := range cases {
+		isList, known := ps.AttributeIsList(graph.KindResource, "fake_network", tc.attr)
+		if isList != tc.isList || known != tc.known {
+			t.Errorf("%s: got (%v, %v), want (%v, %v)", tc.attr, isList, known, tc.isList, tc.known)
+		}
+	}
+	if _, known := ps.AttributeIsList(graph.KindResource, "nope", "name"); known {
+		t.Error("unknown resource type reported as known")
+	}
+}

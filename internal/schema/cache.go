@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -31,6 +32,17 @@ type Metadata struct {
 // Cache stores normalized provider schemas on disk, keyed by exact version.
 type Cache struct {
 	Dir string
+
+	// loaded keeps schemas that have been read. A big provider takes a good
+	// part of a second to parse, which adds up when serving the canvas.
+	// Schemas are never modified once loaded.
+	mu     sync.Mutex
+	loaded map[string]loadedSchema
+}
+
+type loadedSchema struct {
+	modified time.Time
+	schema   *ProviderSchema
 }
 
 // DefaultCacheDir returns the schema cache location, honouring XDG_CACHE_HOME.
@@ -78,17 +90,30 @@ func (c *Cache) Has(address, version string) bool {
 // Get loads a cached schema.
 func (c *Cache) Get(address, version string) (*ProviderSchema, error) {
 	path := filepath.Join(c.entryDir(address, version), "schema.json")
-	data, err := os.ReadFile(path)
+	info, err := os.Stat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, fmt.Errorf("%w: %s@%s", ErrNotCached, address, version)
 		}
 		return nil, err
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if l, ok := c.loaded[path]; ok && l.modified.Equal(info.ModTime()) {
+		return l.schema, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
 	var ps ProviderSchema
 	if err := json.Unmarshal(data, &ps); err != nil {
 		return nil, fmt.Errorf("reading cached schema %s@%s: %w", address, version, err)
 	}
+	if c.loaded == nil {
+		c.loaded = map[string]loadedSchema{}
+	}
+	c.loaded[path] = loadedSchema{modified: info.ModTime(), schema: &ps}
 	return &ps, nil
 }
 

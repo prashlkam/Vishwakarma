@@ -1,0 +1,8 @@
+# Built canvas, embedded into the binary
+/internal/ui/dist/*
+!/internal/ui/dist/.gitkeep
+# Release output
+/dist/
+/npm/*/bin/
+/vishwakarma
+/vishwakarma.exe

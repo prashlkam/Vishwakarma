@@ -283,7 +283,7 @@ func printBlock(ps *schema.ProviderSchema, kind graph.NodeKind, typeName string,
 			if bt.MaxItems > 0 {
 				count = fmt.Sprintf("%s, max %d", bt.NestingMode, bt.MaxItems)
 			}
-			fmt.Fprintf(bw, "  %s\t%s\t%d arguments\n", bt.Name, count, len(bt.Block.SettableAttributes()))
+			fmt.Fprintf(bw, "  %s\t%s\t%d arguments\n", bt.Name, count, len(bt.SettableAttributes()))
 		}
 		bw.Flush()
 	}
