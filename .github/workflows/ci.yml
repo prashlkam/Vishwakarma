@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+      - run: go vet ./...
+      - run: go test ./...
+      - name: Check formatting
+        if: runner.os == 'Linux'
+        run: test -z "$(gofmt -l cmd internal)"
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --ignore-scripts
+        working-directory: web
+      - run: npm test
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+
+  # Generates both examples and has terraform judge them, against the real
+  # provider, then imports the result and expects the same files back.
+  terraform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+      - run: go build -o vishwakarma ./cmd/vishwakarma
+      - run: ./vishwakarma schema fetch "hashicorp/aws@~> 5.0"
+      - name: Export, validate, import, compare
+        run: |
+          set -euo pipefail
+          for example in three-tier-vpc raw-escape-hatch; do
+            first="$RUNNER_TEMP/$example" again="$RUNNER_TEMP/$example-again"
+            ./vishwakarma export --graph "examples/$example.json" --out "$first"
+            terraform fmt -check -diff "$first"
+            ./vishwakarma validate --graph "examples/$example.json" --terraform
+            ./vishwakarma import --dir "$first" --out "$RUNNER_TEMP/$example.json"
+            ./vishwakarma export --graph "$RUNNER_TEMP/$example.json" --out "$again"
+            diff -r -x .vishwakarma-export.json "$first" "$again"
+          done

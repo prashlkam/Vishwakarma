@@ -1,6 +1,7 @@
 package graph
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,18 +16,33 @@ var identRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 
 // Load reads a project document from JSON.
 func Load(r io.Reader) (*Project, error) {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return nil, fmt.Errorf("graph: reading project: %w", err)
+	}
+
+	// The version decides how the rest is read, so look at it before decoding
+	// strictly.
+	var header struct {
+		Version int `json:"version"`
+	}
+	if err := json.NewDecoder(bytes.NewReader(data)).Decode(&header); err != nil {
+		return nil, fmt.Errorf("graph: decoding project: %w", err)
+	}
+	if header.Version > SchemaVersion {
+		return nil, fmt.Errorf("graph: document version %d is newer than supported version %d", header.Version, SchemaVersion)
+	}
+	if data, err = migrate(data, header.Version); err != nil {
+		return nil, fmt.Errorf("graph: migrating project: %w", err)
+	}
+
 	var p Project
-	dec := json.NewDecoder(r)
+	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&p); err != nil {
 		return nil, fmt.Errorf("graph: decoding project: %w", err)
 	}
-	if p.Version == 0 {
-		p.Version = SchemaVersion
-	}
-	if p.Version > SchemaVersion {
-		return nil, fmt.Errorf("graph: document version %d is newer than supported version %d", p.Version, SchemaVersion)
-	}
+	p.Version = SchemaVersion
 	return &p, nil
 }
 
@@ -143,7 +159,8 @@ func (p *Project) Validate() error {
 		if !srcOK {
 			errs = append(errs, ValidationError{EdgeID: e.ID, Message: fmt.Sprintf("unknown source node %q", e.Source)})
 		}
-		if _, ok := p.NodeByID(e.Target); !ok {
+		tgt, tgtOK := p.NodeByID(e.Target)
+		if !tgtOK {
 			errs = append(errs, ValidationError{EdgeID: e.ID, Message: fmt.Sprintf("unknown target node %q", e.Target)})
 		}
 		switch e.Kind {
@@ -153,6 +170,23 @@ func (p *Project) Validate() error {
 			}
 			if e.TargetAttr == "" {
 				errs = append(errs, ValidationError{EdgeID: e.ID, Message: "attribute edge needs targetAttr"})
+			}
+			if tgtOK {
+				// Edges out of raw nodes are never written, only warned about,
+				// so there is no reference here to be ambiguous.
+				raw := srcOK && src.Mode == ModeRaw
+				repeats := tgt.Repetition()
+				switch {
+				case e.TargetInstance == "" && repeats != RepeatNone && !raw:
+					errs = append(errs, ValidationError{EdgeID: e.ID, Field: "targetInstance", Message: fmt.Sprintf(
+						"%s uses %s, so the edge must choose an instance: set targetInstance to an index or key, or \"*\" for all", tgt.Address(), repeats)})
+				case e.TargetInstance != "" && repeats == RepeatNone:
+					errs = append(errs, ValidationError{EdgeID: e.ID, Field: "targetInstance", Message: fmt.Sprintf(
+						"targetInstance is set, but %s does not use count or for_each", tgt.Address())})
+				case e.TargetInstance != "" && !validInstance(e.TargetInstance):
+					errs = append(errs, ValidationError{EdgeID: e.ID, Field: "targetInstance", Message: fmt.Sprintf(
+						"%q is not a valid instance index", e.TargetInstance)})
+				}
 			}
 			// An edge writing an attribute the user also set by hand is
 			// ambiguous; the edge wins, but say so rather than silently
@@ -168,6 +202,9 @@ func (p *Project) Validate() error {
 				}
 			}
 		case EdgeDependsOn:
+			if e.TargetInstance != "" {
+				errs = append(errs, ValidationError{EdgeID: e.ID, Field: "targetInstance", Message: "depends_on applies to the whole target, not one instance"})
+			}
 		case "":
 			errs = append(errs, ValidationError{EdgeID: e.ID, Message: "edge kind is required"})
 		default:
@@ -200,12 +237,40 @@ func (p *Project) Validate() error {
 		seenOuts[o.Name] = true
 	}
 
+	// Nodes without a group land in main.tf, so its spelling is always taken.
+	seenFiles := map[string]string{
+		FileMain: FileMain, FileProviders: FileProviders, FileVariables: FileVariables,
+		FileOutputs: FileOutputs, FileLocals: FileLocals,
+	}
 	for _, g := range p.Groups {
 		if g.ID == "" {
 			errs = append(errs, ValidationError{Field: "groups", Message: "group has empty id"})
 		}
 		if g.Name == "" {
 			errs = append(errs, ValidationError{Field: "groups", Message: fmt.Sprintf("group %s has empty name", g.ID)})
+		}
+
+		// Sharing a file between groups is fine; names differing only by case
+		// are not, since one would overwrite the other on some systems.
+		name := g.FileName()
+		if err := checkFileName(name); err != nil {
+			errs = append(errs, ValidationError{Field: "groups", Message: fmt.Sprintf("group %s: %v", g.ID, err)})
+		} else if prev, ok := seenFiles[strings.ToLower(name)]; ok && prev != name {
+			errs = append(errs, ValidationError{Field: "groups", Message: fmt.Sprintf("group %s: file %q differs from %q only by case", g.ID, name, prev)})
+		} else {
+			seenFiles[strings.ToLower(name)] = name
+		}
+	}
+
+	for _, x := range p.Extras {
+		if x.File == "" {
+			continue
+		}
+		// Unlike a group, an extra block may sit in a file codegen also writes.
+		if !fileNameRE.MatchString(x.File) {
+			errs = append(errs, ValidationError{Field: "extras", Message: fmt.Sprintf("extra block %s: %q is not a plain .tf file name", x.ID, x.File)})
+		} else if prev, ok := seenFiles[strings.ToLower(x.File)]; ok && prev != x.File {
+			errs = append(errs, ValidationError{Field: "extras", Message: fmt.Sprintf("extra block %s: file %q differs from %q only by case", x.ID, x.File, prev)})
 		}
 	}
 

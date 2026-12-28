@@ -9,7 +9,9 @@ import "fmt"
 
 // SchemaVersion is the document format version. Bump it whenever a change would
 // break loading an older file, and add a migration in Load.
-const SchemaVersion = 1
+//
+// Version 2 removed the node-level provider field in favour of meta.provider.
+const SchemaVersion = 2
 
 // NodeKind is the sort of top-level block a node becomes.
 type NodeKind string
@@ -42,6 +44,16 @@ type Project struct {
 	Variables []Variable       `json:"variables,omitempty"`
 	Outputs   []Output         `json:"outputs,omitempty"`
 	Locals    []Local          `json:"locals,omitempty"`
+	Extras    []Extra          `json:"extras,omitempty"`
+}
+
+// Extra is verbatim HCL for top-level blocks the document has no model for,
+// such as moved, check, or import blocks. It keeps them in the project instead
+// of losing them.
+type Extra struct {
+	ID   string `json:"id"`
+	File string `json:"file,omitempty"` // defaults to main.tf
+	HCL  string `json:"hcl"`
 }
 
 // TerraformBlock is the `terraform { ... }` settings block.
@@ -64,6 +76,8 @@ type ProviderConfig struct {
 	Version string           `json:"version,omitempty"` // constraint, e.g. "~> 5.0"
 	Alias   string           `json:"alias,omitempty"`
 	Config  map[string]Value `json:"config,omitempty"`
+	// Blocks are nested blocks such as aws's assume_role or azurerm's features.
+	Blocks map[string][]Block `json:"blocks,omitempty"`
 }
 
 // Group maps a set of nodes onto an output file. This is the primary control
@@ -88,13 +102,13 @@ type Node struct {
 	Type       string             `json:"type"`             // e.g. "aws_vpc"; for modules, unused
 	Name       string             `json:"name"`             // HCL label
 	Source     string             `json:"source,omitempty"` // module source
-	Provider   string             `json:"provider,omitempty"`
 	GroupID    string             `json:"groupId,omitempty"`
 	Mode       NodeMode           `json:"mode,omitempty"`
 	Attributes map[string]Value   `json:"attributes,omitempty"`
 	Blocks     map[string][]Block `json:"blocks,omitempty"`
 	Meta       MetaArgs           `json:"meta,omitempty"`
-	Raw        string             `json:"raw,omitempty"` // body source, iff Mode == ModeRaw
+	Raw        string             `json:"raw,omitempty"`     // body source, iff Mode == ModeRaw
+	Comment    string             `json:"comment,omitempty"` // written above the block
 	Position   Position           `json:"position"`
 }
 
@@ -145,6 +159,11 @@ type Edge struct {
 	Kind       EdgeKind `json:"kind"`
 	SourceAttr string   `json:"sourceAttr,omitempty"` // e.g. "vpc_id"
 	TargetAttr string   `json:"targetAttr,omitempty"` // e.g. "id"
+	// TargetInstance selects which instance of a count or for_each target an
+	// attribute edge refers to. It is an HCL index expression (0, "web",
+	// count.index, each.key) or "*" for every instance. It is required when the
+	// target repeats, because a bare reference to it is not valid Terraform.
+	TargetInstance string `json:"targetInstance,omitempty"`
 }
 
 // Variable is an input variable declaration. Variables always land in

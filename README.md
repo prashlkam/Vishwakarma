@@ -6,19 +6,68 @@ Most visual Terraform tools run backwards: you write HCL, they draw a picture. V
 
 Open-source, self-hosted, schema-driven. Nothing leaves your machine.
 
-> **Status: M0 (codegen) and M1 (schema pipeline) complete.** The graph → HCL engine and the provider schema ingestion both work and are verified against real Terraform. There is no canvas UI yet — see the roadmap below.
+> **Status: M0 to M7 are built.** The canvas, the HTTP API, export with diffs and import all work and are checked against real Terraform. Nothing has been released yet, so for now you build it from source.
 
-## What works today
+## Getting started
 
-Generate Terraform from a graph document:
+You need [Terraform](https://developer.hashicorp.com/terraform/install), Go and Node. Build the canvas once, then the program that contains it:
+
+```bash
+npm --prefix web ci --ignore-scripts && npm --prefix web run build
+```
+
+```bash
+go build ./cmd/vishwakarma
+```
+
+Put the resulting `vishwakarma` program on your `PATH`. Then, in the folder where your Terraform should live:
+
+```bash
+vishwakarma
+```
+
+This opens the canvas in your browser. The project is saved as `.vishwakarma.json` in that folder, and **Export** writes the `.tf` files next to it. The server listens on `127.0.0.1` only and refuses requests from other websites.
+
+- **Add** resources from the palette, which comes from the provider's own schema. The first use of a provider downloads that schema.
+- **Connect** two nodes by drawing a line. Likely connections are suggested, and you choose; nothing is connected silently.
+- **Edit** a node as a form, or as HCL for whatever the form cannot express.
+- **Check with Terraform** runs `terraform validate` and shows each problem on its node.
+- **Export** shows a diff first. Files you edited by hand are never replaced without your confirmation.
+- **Import** reads existing `.tf` files onto the canvas and lists anything that could not be kept.
+
+## Command line
+
+Everything also works without the canvas:
 
 ```bash
 go run ./cmd/vishwakarma export --graph examples/three-tier-vpc.json --out ./out
-go run ./cmd/vishwakarma export --graph examples/three-tier-vpc.json --stdout
+go run ./cmd/vishwakarma export --graph examples/three-tier-vpc.json --out ./out --diff
 go run ./cmd/vishwakarma validate --graph examples/three-tier-vpc.json
+go run ./cmd/vishwakarma import --dir ./out --out imported.json
+go run ./cmd/vishwakarma suggest --graph examples/three-tier-vpc.json <node> <node>
 ```
 
+`export` stops if it would replace a file that was edited by hand; `--diff` shows the changes without writing, and `--force` replaces the files anyway. It keeps track of what it wrote in `.vishwakarma-export.json`.
+
 A graph document (`examples/*.json`) becomes conventional Terraform, split across `providers.tf`, `variables.tf`, `outputs.tf`, `locals.tf`, and one file per group. Both example projects pass `terraform fmt -check` with an empty diff and `terraform validate` against the real `hashicorp/aws` provider.
+
+Export uses a cached provider schema when there is one, to put required arguments first and to write edges into list attributes as lists. Fetch the version your project pins, for example:
+
+```bash
+go run ./cmd/vishwakarma schema fetch "hashicorp/aws@~> 5.0"
+```
+
+`validate` checks every node against its cached provider schema, without running Terraform. It reports all problems at once: unknown types, arguments and blocks, missing required arguments, assignments to read-only attributes, literals of the wrong type, and too many or too few blocks. Expressions are not evaluated, and only the type of a raw node is checked.
+
+To check a graph with real Terraform instead, with each problem reported on the node that caused it:
+
+```bash
+go run ./cmd/vishwakarma validate --graph examples/three-tier-vpc.json --terraform
+```
+
+Add `--json` for machine-readable output. Relative module sources and files resolve against the graph document's directory; use `--dir` to change that. Nothing is written there.
+
+The first run downloads the project's providers, which stay in `${XDG_CACHE_HOME:-~/.cache}/vishwakarma/validate/` so later runs take seconds. Only one workspace is kept, and changing a provider pin replaces it. AWS alone takes about 800 MB; the directory is safe to delete.
 
 Ingest provider schemas straight from Terraform:
 
@@ -38,16 +87,16 @@ Verified against two providers with no code changes between them:
 | `hashicorp/aws` | 6.57.1 | 1687 | 673 | 16.3 MB |
 | `hashicorp/azurerm` | 5.0.1 | 1103 | 394 | 2.7 MB |
 
-Provider binaries are **not** cached — they run to hundreds of megabytes each and only help when fetching a second version of a provider you already have, which the schema cache already makes free. They download into a scratch directory and are discarded with it. Set `TF_PLUGIN_CACHE_DIR` yourself if you want them kept.
+Fetching a schema does **not** keep the provider binaries — they run to hundreds of megabytes each and only help when fetching a second version of a provider you already have, which the schema cache already makes free. They download into a scratch directory and are discarded with it. Set `TF_PLUGIN_CACHE_DIR` yourself if you want them kept.
 
 ### Design notes
 
 - **`hclwrite`, not string templates.** Output is formatted by the same library `terraform fmt` uses, so it's idiomatic by construction rather than by post-processing.
 - **The `Value` union is load-bearing.** Every attribute is tagged `literal`, `reference`, `variable`, `expression`, or `unset`. That tag is the difference between `vpc_id = aws_vpc.main.id` and `vpc_id = "aws_vpc.main.id"` — the latter passes `terraform validate` and is completely wrong. See `internal/graph/value.go`.
-- **Edges are the single source of truth for references.** An attribute edge is resolved into a reference at generation time, so renaming a node can never leave a dangling string.
-- **Deterministic ordering.** Dependencies precede dependents (topological, ties broken by address); attributes follow schema order once a provider schema is wired in, alphabetical until then. Without this, a no-op edit scrambles the file and the tool becomes useless in review.
+- **Edges are the single source of truth for references.** An attribute edge is resolved into a reference at generation time, so renaming a node can never leave a dangling string. Several edges into one attribute become a list, and an edge to a `count` or `for_each` node names its instance with `targetInstance` (an index or key, or `"*"` for all).
+- **Deterministic ordering.** Dependencies precede dependents (topological, ties broken by address); attributes follow schema order (required first) when a schema matching the project's version constraint is cached, and alphabetical order otherwise, with a note saying so. Without this, a no-op edit scrambles the file and the tool becomes useless in review.
 - **Raw HCL escape hatch.** Any node can switch to `"mode": "raw"` and carry hand-written HCL — `dynamic` blocks, complex `for_each`, anything the form model can't express — while staying wired into the graph for ordering and `depends_on`. See `examples/raw-escape-hatch.json`.
-- **Source maps.** Codegen records the line span of every node's block, which is what will let `terraform validate` diagnostics land on the offending canvas node instead of in an opaque error list.
+- **Source maps.** Codegen records the line span of every node's block, which is what lets `terraform validate` diagnostics land on the offending node instead of in an opaque error list.
 - **Schemas come from Terraform, never from a hand-maintained list.** `terraform providers schema -json` only reports providers installed in an initialized directory, so the fetcher synthesizes a scratch workspace with a pinned `required_providers` block, runs `init`, then asks. It exits 0 with an empty document when that hasn't happened, so an empty result is treated as an error rather than an empty palette.
 - **Computed-only attributes are excluded from forms and are exactly the edge targets.** `id` and `arn` can't be assigned but are what a reference points at; `optional+computed` attributes are both. See `Attribute.Settable` / `ReadOnly` in `internal/schema/types.go`.
 
@@ -57,10 +106,20 @@ Provider binaries are **not** cached — they run to hundreds of megabytes each 
 go test ./...
 ```
 
+```bash
+npm --prefix web test
+```
+
 Golden-file tests in `internal/codegen/testdata/` pin the exact output of both examples. Regenerate them deliberately after an intentional change:
 
 ```bash
 go test ./internal/codegen -update
+```
+
+After changing the Go types the canvas uses, regenerate their TypeScript version:
+
+```bash
+go run ./cmd/gentypes > web/src/types.gen.ts
 ```
 
 To check against real Terraform end to end (needs network on first run to fetch the provider):
@@ -85,15 +144,17 @@ go run ./cmd/vishwakarma schema fetch aws && go run ./cmd/vishwakarma schema sho
 |---|---|---|
 | M0 | Codegen spike — graph → `.tf` via `hclwrite` | done |
 | M1 | Provider schema pipeline (`terraform providers schema -json`, cached per version) | done |
-| M2 | Codegen hardening — schema-driven ordering, edge inference, `terraform validate` loop | next |
-| M3 | HTTP API | |
-| M4 | Canvas UI (React + xyflow) | |
-| M5 | Multi-file layout, raw-mode editor, export diff | |
-| M6 | Packaging — `npx vishwakarma`, embedded binary | |
-| M7 | Round-trip import (HCL → canvas) | |
-| M8 | Multi-provider conformance (`azurerm`, `google`) + module nodes | |
+| M2 | Codegen hardening — schema-driven ordering, edge inference, `terraform validate` loop | done |
+| M3 | HTTP API | done |
+| M4 | Canvas UI (React + xyflow) | done |
+| M5 | Multi-file layout, raw-mode editor, export diff | done |
+| M6 | Packaging — `npx vishwakarma`, embedded binary | built, not released |
+| M7 | Round-trip import (HCL → canvas) | done |
+| M8 | Multi-provider conformance (`azurerm`, `google`) + module nodes | next |
 
-The full plan lives in the project plan file.
+The full plan is in [docs/BUILD_PLAN.md](docs/BUILD_PLAN.md).
+
+To cut a release, push a tag such as `v0.1.0`: the release workflow builds every platform with `scripts/build.sh` and publishes the GitHub release, plus the npm packages if the `NPM_TOKEN` secret is set.
 
 ## Non-goals
 

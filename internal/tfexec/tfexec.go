@@ -19,7 +19,7 @@ import (
 )
 
 // ErrNotFound is returned when no terraform binary is available.
-var ErrNotFound = errors.New("terraform binary not found in PATH")
+var ErrNotFound = errors.New("terraform was not found; install it from https://developer.hashicorp.com/terraform/install and make sure it is on your PATH")
 
 // Terraform runs terraform commands in a working directory.
 type Terraform struct {
@@ -185,6 +185,13 @@ func (t *Terraform) run(ctx context.Context, args ...string) ([]byte, error) {
 func (t *Terraform) Init(ctx context.Context) error {
 	_, err := t.exec(ctx, true, "init", "-backend=false", "-input=false", "-no-color")
 	return err
+}
+
+// InitJSON runs init with machine-readable output, one JSON object per line. The
+// output is returned even when init fails, since it says why. Terraform versions
+// without the flag produce no JSON.
+func (t *Terraform) InitJSON(ctx context.Context) ([]byte, error) {
+	return t.run(ctx, "init", "-backend=false", "-input=false", "-json")
 }
 
 // ProvidersSchema returns the raw output of `terraform providers schema -json`.

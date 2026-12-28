@@ -1,0 +1,2 @@
+# Golden files are compared byte for byte, and generated files use \n everywhere.
+* text=auto eol=lf

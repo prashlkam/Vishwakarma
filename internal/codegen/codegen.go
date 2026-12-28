@@ -9,8 +9,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/prashanth/vishwakarma/internal/graph"
 	"github.com/zclconf/go-cty/cty"
@@ -23,11 +21,11 @@ const DefaultHeader = "# Generated with Vishwakarma. This is ordinary Terraform 
 
 // Standard output file names, matching conventional module layout.
 const (
-	FileMain      = "main.tf"
-	FileProviders = "providers.tf"
-	FileVariables = "variables.tf"
-	FileOutputs   = "outputs.tf"
-	FileLocals    = "locals.tf"
+	FileMain      = graph.FileMain
+	FileProviders = graph.FileProviders
+	FileVariables = graph.FileVariables
+	FileOutputs   = graph.FileOutputs
+	FileLocals    = graph.FileLocals
 )
 
 // File is one generated Terraform file.
@@ -73,18 +71,36 @@ func (r *Result) FileByName(name string) (File, bool) {
 	return File{}, false
 }
 
-// AttributeOrdering supplies the canonical attribute order for a node type.
+// AttributeOrdering supplies the canonical attribute order for a node. It takes
+// the whole node because the type alone does not identify the provider: google
+// and google-beta, for one, define the same types.
+//
 // A provider schema implements this so that required arguments come first in
 // their documented order; until one is wired in, ordering falls back to
 // alphabetical, which is still deterministic.
 type AttributeOrdering interface {
-	AttributeOrder(kind graph.NodeKind, typeName string) []string
+	AttributeOrder(n graph.Node) []string
+	// NestedAttributeOrder is the same for a nested block, given the names of
+	// the blocks leading to it.
+	NestedAttributeOrder(n graph.Node, path []string) []string
+}
+
+// AttributeTyping says whether an attribute holds a list. A provider schema
+// implements this so that edges into a list attribute are written as a list and
+// several edges into a single-valued one are rejected.
+type AttributeTyping interface {
+	// AttributeIsList reports whether the attribute is a list or set. known is
+	// false when the type or attribute is not in the schema.
+	AttributeIsList(n graph.Node, attr string) (isList, known bool)
 }
 
 // Options controls generation.
 type Options struct {
 	// Ordering is optional; nil means alphabetical attribute order.
 	Ordering AttributeOrdering
+	// Typing is optional; nil means a lone edge is written as a single value
+	// and several edges into one attribute are written as a list.
+	Typing AttributeTyping
 	// SingleFile puts everything in main.tf instead of splitting by convention.
 	SingleFile bool
 	// Header overrides DefaultHeader. Set OmitHeader to suppress it entirely.
@@ -101,7 +117,7 @@ func (g *generator) canonicalOrder(n graph.Node) []string {
 	if g.opts.Ordering == nil {
 		return nil
 	}
-	return g.opts.Ordering.AttributeOrder(n.Kind, n.Type)
+	return g.opts.Ordering.AttributeOrder(n)
 }
 
 func (g *generator) warn(nodeID, format string, args ...any) {
@@ -152,6 +168,7 @@ func (g *generator) resolve(p *graph.Project) (map[string]*resolved, error) {
 		dependsOn[sourceID][addr] = true
 	}
 
+	incoming := map[string]map[string][]edgeRef{} // node -> attribute -> refs
 	for _, e := range p.Edges {
 		src := out[e.Source]
 		tgt := out[e.Target]
@@ -165,13 +182,32 @@ func (g *generator) resolve(p *graph.Project) (map[string]*resolved, error) {
 				// would fight the user's own HCL. Say so rather than silently
 				// dropping the edge.
 				g.warn(src.node.ID, "edge %s sets %q, but this node is in raw mode — write the reference by hand: %s = %s",
-					e.ID, e.SourceAttr, e.SourceAttr, tgt.node.Address()+"."+e.TargetAttr)
+					e.ID, e.SourceAttr, e.SourceAttr, g.edgeReference(e, tgt.node).src)
 				continue
 			}
-			parts := append(append([]string{}, tgt.node.AddressParts()...), e.TargetAttr)
-			src.attrs[e.SourceAttr] = graph.Value{Kind: graph.ValueReference, Traversal: parts}
+			if incoming[e.Source] == nil {
+				incoming[e.Source] = map[string][]edgeRef{}
+			}
+			incoming[e.Source][e.SourceAttr] = appendRef(incoming[e.Source][e.SourceAttr], g.edgeReference(e, tgt.node))
 		case graph.EdgeDependsOn:
 			addDep(e.Source, tgt.node.Address())
+		}
+	}
+
+	// Walk nodes and attributes in a fixed order so that, with several problems
+	// present, the same one is reported every time.
+	for _, n := range p.Nodes {
+		attrs := make([]string, 0, len(incoming[n.ID]))
+		for attr := range incoming[n.ID] {
+			attrs = append(attrs, attr)
+		}
+		sort.Strings(attrs)
+		for _, attr := range attrs {
+			v, err := g.combineRefs(n, attr, incoming[n.ID][attr])
+			if err != nil {
+				return nil, err
+			}
+			out[n.ID].attrs[attr] = v
 		}
 	}
 
@@ -179,7 +215,7 @@ func (g *generator) resolve(p *graph.Project) (map[string]*resolved, error) {
 		for _, depID := range n.Meta.DependsOn {
 			dep, ok := out[depID]
 			if !ok {
-				return nil, fmt.Errorf("codegen: node %s: depends_on references unknown node %q", n.ID, depID)
+				return nil, &NodeError{n.ID, fmt.Errorf("depends_on references unknown node %q", depID)}
 			}
 			addDep(n.ID, dep.node.Address())
 		}
@@ -257,8 +293,7 @@ func topoSort(p *graph.Project, nodes map[string]*resolved) ([]string, error) {
 }
 
 // addEdge records dependencies from explicit edges, resolved depends_on, and
-// any reference values pointing at another node — including references the user
-// typed by hand inside an expression.
+// any reference pointing at another node, wherever in the node it appears.
 func addEdge(deps map[string]map[string]bool, dependents map[string][]string, p *graph.Project, nodes map[string]*resolved, addrToID map[string]string) {
 	link := func(from, to string) {
 		if from == to || to == "" {
@@ -277,79 +312,10 @@ func addEdge(deps map[string]map[string]bool, dependents map[string][]string, p 
 		for _, depID := range n.Meta.DependsOn {
 			link(n.ID, depID)
 		}
-		for _, v := range nodes[n.ID].attrs {
-			for _, addr := range referencedAddresses(v) {
-				link(n.ID, addrToID[addr])
-			}
-		}
-		for _, blocks := range n.Blocks {
-			for _, b := range blocks {
-				for _, v := range b.Attributes {
-					for _, addr := range referencedAddresses(v) {
-						link(n.ID, addrToID[addr])
-					}
-				}
-			}
+		for _, addr := range nodeReferences(n, nodes[n.ID].attrs) {
+			link(n.ID, addrToID[addr])
 		}
 	}
-}
-
-// referencedAddresses returns candidate node addresses a value refers to.
-//
-// Expressions are parsed rather than pattern-matched, so a reference the user
-// typed by hand inside `cidrsubnet(...)` or `merge(...)` still orders the
-// output correctly. A parse failure here is not fatal — it degrades ordering,
-// and the expression's real diagnostic surfaces during emission.
-func referencedAddresses(v graph.Value) []string {
-	switch v.Kind {
-	case graph.ValueReference:
-		return addressesFromParts(v.Traversal)
-	case graph.ValueExpression:
-		expr, diags := hclsyntax.ParseExpression([]byte(v.Expression), "expression.hcl", hcl.InitialPos)
-		if diags.HasErrors() {
-			return nil
-		}
-		var out []string
-		for _, t := range expr.Variables() {
-			out = append(out, addressesFromParts(traversalParts(t))...)
-		}
-		return out
-	default:
-		return nil
-	}
-}
-
-// traversalParts flattens an hcl.Traversal into its leading identifier parts,
-// stopping at the first index step since addresses never contain one.
-func traversalParts(t hcl.Traversal) []string {
-	var parts []string
-	for _, step := range t {
-		switch s := step.(type) {
-		case hcl.TraverseRoot:
-			parts = append(parts, s.Name)
-		case hcl.TraverseAttr:
-			parts = append(parts, s.Name)
-		default:
-			return parts
-		}
-	}
-	return parts
-}
-
-// addressesFromParts derives the node address prefixes a traversal could name:
-// "aws_vpc.main" for a resource, "data.aws_ami.ubuntu" for a data source.
-func addressesFromParts(parts []string) []string {
-	var out []string
-	if len(parts) >= 2 {
-		out = append(out, strings.Join(parts[:2], "."))
-	}
-	if len(parts) >= 3 && parts[0] == "data" {
-		out = append(out, strings.Join(parts[:3], "."))
-	}
-	if len(parts) >= 2 && parts[0] == "module" {
-		out = append(out, strings.Join(parts[:2], "."))
-	}
-	return out
 }
 
 type assembled struct {
@@ -362,6 +328,7 @@ type assembled struct {
 // the source map.
 type chunk struct {
 	nodeID  string
+	comment string
 	content []byte
 }
 
@@ -427,7 +394,7 @@ func (g *generator) assemble(p *graph.Project, nodes map[string]*resolved, order
 		if err != nil {
 			return nil, err
 		}
-		add(g.fileForNode(p, r.node), chunk{nodeID: id, content: b})
+		add(g.fileForNode(p, r.node), chunk{nodeID: id, comment: r.node.Comment, content: b})
 	}
 
 	for _, o := range p.Outputs {
@@ -448,6 +415,18 @@ func (g *generator) assemble(p *graph.Project, nodes map[string]*resolved, order
 			return nil, err
 		}
 		add(outsFile, chunk{content: b})
+	}
+
+	for _, x := range p.Extras {
+		b, err := render(func(body *hclwrite.Body) error { return appendExtra(body, x) })
+		if err != nil {
+			return nil, err
+		}
+		file := x.File
+		if file == "" || g.opts.SingleFile {
+			file = FileMain
+		}
+		add(file, chunk{content: b})
 	}
 
 	sort.Strings(fileOrder)
@@ -484,6 +463,12 @@ func (g *generator) joinChunks(name string, cs []chunk) ([]byte, map[string]Span
 			buf.WriteString("\n")
 			line++
 		}
+		if c.comment != "" {
+			for _, l := range strings.Split(strings.TrimRight(c.comment, "\n"), "\n") {
+				buf.WriteString(strings.TrimRight("# "+strings.TrimRight(l, "\r"), " ") + "\n")
+				line++
+			}
+		}
 		n := bytes.Count(c.content, []byte("\n"))
 		if c.nodeID != "" {
 			spans[c.nodeID] = Span{File: name, StartLine: line, EndLine: line + n - 1}
@@ -504,27 +489,7 @@ func (g *generator) fileForNode(p *graph.Project, n graph.Node) string {
 	if !ok {
 		return FileMain
 	}
-	if grp.File != "" {
-		return grp.File
-	}
-	return sanitizeFileName(grp.Name) + ".tf"
-}
-
-// sanitizeFileName turns a group name into a safe file stem.
-func sanitizeFileName(name string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '_', r == '-':
-			b.WriteRune(r)
-		case r == ' ', r == '/', r == '.':
-			b.WriteRune('-')
-		}
-	}
-	if b.Len() == 0 {
-		return "group"
-	}
-	return b.String()
+	return grp.FileName()
 }
 
 func cvString(s string) cty.Value { return cty.StringVal(s) }
