@@ -1,5 +1,5 @@
 import type {
-  CheckRawResponse, ErrorResponse, ExportResponse, FetchEvent, GenerateResponse, ImportResponse, NodeMode, Project,
+  CheckRawResponse, ErrorResponse, ExportResponse, FetchEvent, FetchRequest, GenerateResponse, ImportResponse, NodeMode, Project,
   ProjectRequest, ProjectResponse, SchemaResponse, SchemasResponse, StatusResponse, SuggestResponse, TypesResponse,
   ValidateResponse,
 } from "./types.gen";
@@ -57,15 +57,17 @@ export const api = {
     call<TypesResponse>("GET", `/api/types?${providerQuery(ref, { q })}`, undefined, signal),
   schema: (ref: ProviderRef, kind: string, type: string) =>
     call<SchemaResponse>("GET", `/api/schema?${providerQuery(ref, { kind, type })}`),
+  module: (source: string, version: string) =>
+    call<SchemaResponse>("GET", `/api/module?${new URLSearchParams({ source, version }).toString()}`),
   schemas: () => call<SchemasResponse>("GET", "/api/schemas"),
 
-  /** Downloads a schema, reporting progress. Resolves to "source@version". */
-  async fetchSchema(ref: string, onLog: (line: string) => void, signal: AbortSignal): Promise<string> {
+  /** Downloads a schema, reporting progress. Resolves to the exact version, if it has one. */
+  async fetchSchema(request: FetchRequest, onLog: (line: string) => void, signal: AbortSignal): Promise<string> {
     const response = await fetch("/api/schemas/fetch", {
       method: "POST",
       signal,
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ref }),
+      body: JSON.stringify(request),
     });
     if (!response.ok || !response.body) {
       const data = (await response.json().catch(() => null)) as ErrorResponse | null;
@@ -81,7 +83,7 @@ export const api = {
       for (const line of lines) {
         const event = JSON.parse(line) as FetchEvent;
         if (event.error) throw new ApiError(502, event.error, event);
-        if (event.done) return event.done;
+        if (event.done) return event.version ?? "";
         if (event.log) onLog(event.log);
       }
       if (done) throw new ApiError(0, "The download was interrupted.", null);

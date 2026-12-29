@@ -261,6 +261,37 @@ func TestSchemas(t *testing.T) {
 	c.call("GET", "/api/nope", nil, 404, nil)
 }
 
+func TestModules(t *testing.T) {
+	c := start(t)
+	var got SchemaResponse
+	c.call("GET", "/api/module?source=./net", nil, 422, nil) // nothing there, and nothing to fetch
+	if err := os.Mkdir(filepath.Join(c.dir, "net"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := "variable \"x\" {}\noutput \"y\" {\n  value = 1\n}\n"
+	if err := os.WriteFile(filepath.Join(c.dir, "net", "main.tf"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c.call("GET", "/api/module?source=./net", nil, 200, &got)
+	if strings.Join(got.Settable, " ") != "providers x" || len(got.Outputs) != 1 || got.Outputs[0].Name != "y" {
+		t.Errorf("module: %+v", got)
+	}
+	c.call("GET", "/api/module?source=acme/net/aws&version=~%3E+1.0", nil, 404, nil)
+
+	p := &graph.Project{Version: graph.SchemaVersion, Nodes: []graph.Node{
+		{ID: "a", Kind: graph.KindModule, Name: "a", Source: "./net"},
+		{ID: "b", Kind: graph.KindModule, Name: "b", Source: "acme/net/aws", Version: "~> 1.0"},
+	}}
+	var res ValidateResponse
+	c.call("POST", "/api/validate", body{"project": p}, 200, &res)
+	if len(res.Diagnostics) != 1 || res.Diagnostics[0].NodeID != "a" || res.Diagnostics[0].Field != "x" {
+		t.Errorf("diagnostics: %+v", res.Diagnostics)
+	}
+	if len(res.Missing) != 1 || res.Missing[0].Module != "acme/net/aws" || res.Missing[0].Version != "~> 1.0" || !res.Missing[0].Fetchable {
+		t.Errorf("missing: %+v", res.Missing)
+	}
+}
+
 // Any website can make a browser send requests to localhost. None may succeed.
 func TestOtherWebsitesAreRefused(t *testing.T) {
 	c := start(t)

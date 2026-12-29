@@ -9,6 +9,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/prashanth/vishwakarma/internal/tfexec"
 )
 
 // ErrNotCached reports that a provider schema is not present in the cache.
@@ -47,14 +49,11 @@ type loadedSchema struct {
 
 // DefaultCacheDir returns the schema cache location, honouring XDG_CACHE_HOME.
 func DefaultCacheDir() (string, error) {
-	if dir := os.Getenv("XDG_CACHE_HOME"); dir != "" {
-		return filepath.Join(dir, "vishwakarma", "schemas"), nil
-	}
-	home, err := os.UserHomeDir()
+	root, err := tfexec.CacheRoot()
 	if err != nil {
-		return "", fmt.Errorf("locating home directory: %w", err)
+		return "", err
 	}
-	return filepath.Join(home, ".cache", "vishwakarma", "schemas"), nil
+	return filepath.Join(root, "schemas"), nil
 }
 
 // NewCache opens the cache at dir, creating it if needed. An empty dir uses the

@@ -36,6 +36,8 @@ func run(args []string) error {
 	switch args[0] {
 	case "serve":
 		return cmdServe(args[1:])
+	case "setup":
+		return cmdSetup(args[1:])
 	case "import":
 		return cmdImport(args[1:])
 	case "suggest":
@@ -46,6 +48,8 @@ func run(args []string) error {
 		return cmdValidate(args[1:])
 	case "schema":
 		return cmdSchema(args[1:])
+	case "module":
+		return cmdModule(args[1:])
 	case "version", "--version", "-v":
 		fmt.Println("vishwakarma " + version)
 		return nil
@@ -69,6 +73,8 @@ Usage:
   vishwakarma import   --dir <dir> --out <file.json>     Read .tf files into a graph document
   vishwakarma suggest  --graph <file.json> <node> <node> Suggest how to connect two nodes
   vishwakarma schema   <fetch|list|show> ...             Manage provider schemas
+  vishwakarma module   <fetch|show> <source>             Read a module's inputs and outputs
+  vishwakarma setup                                      Download Terraform if there is none
   vishwakarma version
 
 Run "vishwakarma schema" for schema subcommands.
@@ -97,7 +103,7 @@ func cmdExport(args []string) error {
 		return err
 	}
 
-	opts, _ := schemaOptions(p)
+	opts, _ := schemaOptions(p, filepath.Dir(*graphPath))
 	opts.SingleFile = *singleFile
 	opts.OmitHeader = *noHeader
 	result, err := codegen.Generate(p, opts)
@@ -167,21 +173,28 @@ func cmdExport(args []string) error {
 
 // schemaOptions fills in what cached provider schemas know about the project:
 // attribute order, and which attributes hold lists. It returns the schemas too.
+// Relative module sources start from dir.
 //
 // A missing schema is not an error, but it does change the output, so it is
 // always mentioned along with the command that fixes it.
-func schemaOptions(p *graph.Project) (codegen.Options, schema.ProjectSchemas) {
+func schemaOptions(p *graph.Project, dir string) (codegen.Options, schema.ProjectSchemas) {
 	cache, err := schema.NewCache("")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "note: provider schemas unavailable: %v\n", err)
-		return codegen.Options{}, nil
+		return codegen.Options{}, schema.ProjectSchemas{}
 	}
-	schemas, missing := cache.LoadProject(p)
+	schemas, missing := cache.LoadProject(p, dir)
 	for _, m := range missing {
-		if errors.Is(m.Err, schema.ErrNotCached) {
+		if m.Fetchable() && m.Module != "" {
+			version := ""
+			if m.Version != "" {
+				version = fmt.Sprintf(" --version %q", m.Version)
+			}
+			fmt.Fprintf(os.Stderr, "note: the inputs and outputs of %s are not known, so validate cannot check them. Fetch them with: vishwakarma module fetch %q%s\n", m, m.Module, version)
+		} else if m.Fetchable() {
 			fmt.Fprintf(os.Stderr, "note: no cached schema for %s, so validate cannot check its nodes, and export orders attributes alphabetically and does not recognise list attributes. Fetch it with: vishwakarma schema fetch %q\n", m.Ref, m.Ref)
 		} else {
-			fmt.Fprintf(os.Stderr, "note: ignoring the schema for %s: %v\n", m.Ref, m.Err)
+			fmt.Fprintf(os.Stderr, "note: ignoring the schema for %s: %v\n", m, m.Err)
 		}
 	}
 	return codegen.Options{Ordering: schemas, Typing: schemas}, schemas

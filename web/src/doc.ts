@@ -57,6 +57,8 @@ export interface NewNode {
   type: string;
   source?: string;
   name?: string;
+  /** Local name of the provider the type was picked from. */
+  provider?: string;
 }
 
 export function addNode(p: Project, spec: NewNode, position: Position): [Project, string] {
@@ -69,6 +71,8 @@ export function addNode(p: Project, spec: NewNode, position: Position): [Project
     position: { x: Math.round(position.x), y: Math.round(position.y) },
   };
   if (spec.source !== undefined) node.source = spec.source;
+  // Terraform goes by the type, so google_x from google-beta has to say so.
+  if (spec.provider && spec.provider !== providerName(node)) node.meta = { provider: spec.provider };
   node.name = uniqueName(node.name, addressTaken(p, node));
   return [{ ...p, nodes: [...(p.nodes ?? []), node] }, node.id];
 }
@@ -336,6 +340,29 @@ export function repeats(n: Node | undefined): boolean {
 export function providerName(n: Node): string {
   if (n.kind === "module") return "";
   return (n.meta?.provider ?? n.type).split(n.meta?.provider ? "." : "_")[0]!;
+}
+
+/** The configurations a node can use besides its default one, as terraform writes them. */
+export function providerChoices(p: Project, n: Node): string[] {
+  const own = n.type.split("_")[0]!;
+  return (p.providers ?? [])
+    // Variants of a provider, such as google-beta, define the same types.
+    .filter((c) => (c.name === own && c.alias) || c.name.startsWith(`${own}-`))
+    .map((c) => (c.alias ? `${c.name}.${c.alias}` : c.name));
+}
+
+export function isLocalModule(source: string): boolean {
+  return /^\.\.?\//.test(source);
+}
+
+/** Whether a module source is a registry address; only those have versions. */
+export function isRegistryModule(source: string): boolean {
+  const parts = source.split("//")[0]!.split("/");
+  if (parts.length === 4) {
+    const host = parts.shift()!;
+    if (!/^(([\w-]+\.)+[\w-]+|localhost)(:\d+)?$/.test(host) || host === "github.com" || host === "bitbucket.org") return false;
+  }
+  return parts.length === 3 && parts.slice(0, 2).every((x) => /^[0-9A-Za-z]([\w-]*[0-9A-Za-z])?$/.test(x)) && /^[0-9a-z]+$/.test(parts[2]!);
 }
 
 export interface ProviderRef {

@@ -134,7 +134,7 @@ function Types({ name }: { name: string }) {
         onDone={(fetched) => {
           // Pin what was fetched, so the next person gets the same provider.
           if (ref.version) return;
-          const version = doc.constraintFor(fetched.split("@").pop()!);
+          const version = doc.constraintFor(fetched);
           useStore.getState().change((p) => ({
             ...p,
             providers: p.providers?.map((c) => (c.name === name && !c.alias ? { ...c, source: ref.source, version } : c)),
@@ -153,10 +153,10 @@ function Types({ name }: { name: string }) {
               draggable
               title="Click to add, or drag onto the canvas"
               onDragStart={(e) => {
-                e.dataTransfer.setData(DRAG_TYPE, JSON.stringify(t));
+                e.dataTransfer.setData(DRAG_TYPE, JSON.stringify({ ...t, provider: name }));
                 e.dataTransfer.effectAllowed = "copy";
               }}
-              onClick={() => add(t)}
+              onClick={() => add({ ...t, provider: name })}
             >
               <span className={`dot ${t.kind}`} />
               <span className="mono">{t.type.slice(t.type.indexOf("_") + 1)}</span>

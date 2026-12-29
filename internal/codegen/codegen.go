@@ -92,6 +92,9 @@ type AttributeTyping interface {
 	// AttributeIsList reports whether the attribute is a list or set. known is
 	// false when the type or attribute is not in the schema.
 	AttributeIsList(n graph.Node, attr string) (isList, known bool)
+	// ReferenceIsList is the same for reading an attribute of the node. It only
+	// differs for a module, whose inputs and outputs can share a name.
+	ReferenceIsList(n graph.Node, attr string) (isList, known bool)
 }
 
 // Options controls generation.

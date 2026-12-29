@@ -31,7 +31,7 @@ web/ (React + xyflow)
   ▼
 internal/server ── HTTP API ──┬── internal/graph      document and validation
                               ├── internal/codegen    graph → HCL, source map
-CLI: cmd/vishwakarma ─────────┼── internal/schema     fetch, decode, cache, validate
+CLI: cmd/vishwakarma ─────────┼── internal/schema     providers and modules: fetch, cache, validate
                               ├── internal/infer      suggested connections
                               ├── internal/export     diff, confirm and write files
                               ├── internal/hclimport  HCL → graph, form ↔ raw
@@ -53,7 +53,7 @@ CLI: cmd/vishwakarma ─────────┼── internal/schema     fe
 | M5 | Multi-file layout, raw-mode editor, export diff | done | M4 |
 | M6 | Packaging: `npx vishwakarma`, embedded binary | built, not released | M4 |
 | M7 | Round-trip import (HCL → canvas) | done | M2, M4 |
-| M8 | Multi-provider conformance and module nodes | **next** | M2, M4 |
+| M8 | Multi-provider conformance and module nodes | done | M2, M4 |
 
 Milestone names and order are [recovered]. The dependency column is [proposed].
 
@@ -168,10 +168,13 @@ The three features are [recovered]. The tasks are [proposed].
 - [x] npm wrapper with one package per platform
 - [x] CI for tests, golden files and an end-to-end `terraform validate`
 - [x] Clear message when `terraform` is missing
+- [x] One-command install (`scripts/install.sh`, `scripts/install.ps1`), attached to each release
+- [x] Terraform is downloaded, with its signature checked, when there is none (`vishwakarma setup`, or on first start)
 
 Still open:
 
-- [ ] First run of the GitHub workflows. The Windows and macOS builds have only been compiled, never run
+- [x] First run of the CI workflow: tests pass on Linux, macOS and Windows (2026-12-28)
+- [ ] First run of the release workflow and of `install.ps1`, which has not been run anywhere yet
 - [ ] First release: add the `NPM_TOKEN` secret, then push a tag such as `v0.1.0`
 
 **Done when:** `npx vishwakarma` opens a working canvas on a clean machine that has only Node and Terraform. So far this has been tried with locally packed packages on Linux x64.
@@ -186,16 +189,16 @@ Still open:
 
 **Done when:** both examples survive export → import → export with identical output.
 
-### M8: Multi-provider conformance and module nodes
+### M8: Multi-provider conformance and module nodes (done)
 
 `azurerm`, `google` and module nodes are [recovered]. The tasks are [proposed].
 
-- [ ] One golden example each for `azurerm` and `google`, validated in CI
-- [ ] A project mixing providers and aliases
-- [ ] Module inputs and outputs read from the module source, giving module nodes forms and edges
-- [ ] Module version pinning
+- [x] One golden example each for `azurerm` and `google`, validated in CI
+- [x] A project mixing providers and aliases
+- [x] Module inputs and outputs read from the module source, giving module nodes forms and edges
+- [x] Module version pinning. `version` is now a field of the node; the document format is version 3, and older files are migrated on load.
 
-**Done when:** all three providers pass the same conformance suite with no provider-specific code.
+**Done when:** all three providers pass the same conformance suite with no provider-specific code. The suite is `scripts/conformance.sh`.
 
 ## Verification for every milestone [recovered]
 

@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -37,6 +38,7 @@ func schemaUsage() {
 
 Usage:
   vishwakarma schema fetch <provider>[@<version>]   Download and cache a schema
+  vishwakarma schema fetch --graph <file.json>      ...for everything a project uses
   vishwakarma schema refresh <provider>[@<version>] Re-fetch, ignoring the cache
   vishwakarma schema list                           Show cached schemas
   vishwakarma schema show <provider>[@<version>]    Inspect a cached schema
@@ -93,17 +95,40 @@ func newFetcher(quiet bool) (*schema.Fetcher, error) {
 func cmdSchemaFetch(name string, args []string) error {
 	fs := flag.NewFlagSet("schema "+name, flag.ContinueOnError)
 	quiet := fs.Bool("quiet", false, "suppress terraform progress output")
+	graphPath := fs.String("graph", "", "fetch what this graph document uses and is not cached yet, modules included")
 	refs, err := parseWithPositionals(fs, args)
 	if err != nil {
 		return err
 	}
-	if len(refs) == 0 {
+	if len(refs) == 0 && *graphPath == "" {
 		return fmt.Errorf("schema %s: a provider is required, e.g. \"aws\"", name)
 	}
 
 	f, err := newFetcher(*quiet)
 	if err != nil {
 		return err
+	}
+
+	if *graphPath != "" {
+		p, err := graph.LoadFile(*graphPath)
+		if err != nil {
+			return err
+		}
+		_, missing := f.Cache.LoadProject(p, filepath.Dir(*graphPath))
+		for _, m := range missing {
+			switch {
+			case !m.Fetchable():
+				return fmt.Errorf("%s: %w", m, m.Err)
+			case m.Module != "":
+				fetched, err := f.FetchModule(context.Background(), m.Module, m.Version)
+				if err != nil {
+					return err
+				}
+				printModuleSummary(fetched)
+			default:
+				refs = append(refs, m.Ref)
+			}
+		}
 	}
 
 	for _, ref := range refs {

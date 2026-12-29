@@ -197,7 +197,7 @@ summary .icon { margin-left: auto; }
 .tabs.side button[aria-selected="true"] { background: var(--bg); }
 .problems { flex: 1; overflow: auto; padding: 10px 12px; }
 .problems ul { margin: 0; padding: 0; list-style: none; }
-.problems li button { display: grid; grid-template-columns: 58px minmax(120px, 260px) 1fr; gap: 10px; width: 100%; padding: 5px 6px; border: 0; background: none; text-align: left; opacity: 1; overflow-wrap: anywhere; }
+.problems li button { display: grid; grid-template-columns: 58px minmax(0, 2fr) minmax(0, 3fr); gap: 10px; width: 100%; padding: 5px 6px; border: 0; background: none; text-align: left; opacity: 1; overflow-wrap: anywhere; }
 .problems li button:hover:not(:disabled) { background: var(--bg); }
 .problems li span:last-child { grid-column: 3; }
 .problems li small { display: block; color: var(--muted); }

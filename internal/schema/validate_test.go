@@ -24,7 +24,7 @@ func TestValidateNode(t *testing.T) {
 		Attributes: []Attribute{{Name: "id", Type: &Type{Kind: TypeString}, Required: true}},
 		BlockTypes: []BlockType{{Name: "rule", NestingMode: NestingSet, MinItems: 1, Block: &Block{}}},
 	}}
-	schemas := ProjectSchemas{"fake": ps}
+	schemas := ProjectSchemas{Providers: map[string]*ProviderSchema{"fake": ps}}
 
 	cases := []struct {
 		name   string
@@ -119,7 +119,7 @@ func TestValidateEdges(t *testing.T) {
 			Nodes: []graph.Node{node("n", values{"cidr_block": graph.Str("x")}), node("t", full)},
 			Edges: []graph.Edge{{ID: "e", Source: "n", Target: "t", Kind: graph.EdgeAttribute, SourceAttr: tc.sourceAttr, TargetAttr: tc.targetAttr}},
 		}
-		expect(t, ProjectSchemas{"fake": ps}.Validate(p), tc.want)
+		expect(t, ProjectSchemas{Providers: map[string]*ProviderSchema{"fake": ps}}.Validate(p), tc.want)
 	}
 }
 

@@ -1,0 +1,238 @@
+{
+  "version": 3,
+  "name": "google-web-service",
+  "terraform": { "requiredVersion": ">= 1.5.0" },
+  "providers": [
+    {
+      "name": "google",
+      "source": "hashicorp/google",
+      "version": "~> 8.0",
+      "config": {
+        "project": { "kind": "variable", "name": "project_id" },
+        "region": { "kind": "variable", "name": "region" }
+      }
+    }
+  ],
+  "groups": [
+    { "id": "g-net", "name": "networking" },
+    { "id": "g-compute", "name": "compute" },
+    { "id": "g-storage", "name": "storage" }
+  ],
+  "variables": [
+    { "name": "project_id", "type": "string", "description": "Google Cloud project to deploy into." },
+    {
+      "name": "region",
+      "type": "string",
+      "description": "Region for regional resources.",
+      "default": { "kind": "literal", "value": "europe-west1" }
+    },
+    {
+      "name": "service_name",
+      "type": "string",
+      "description": "Prefix for every name.",
+      "default": { "kind": "literal", "value": "web-service" }
+    },
+    {
+      "name": "machine_type",
+      "type": "string",
+      "description": "Machine type of the web servers.",
+      "default": { "kind": "literal", "value": "e2-small" }
+    },
+    {
+      "name": "instance_count",
+      "type": "number",
+      "description": "How many web servers to run.",
+      "default": { "kind": "literal", "value": 2 }
+    }
+  ],
+  "nodes": [
+    {
+      "id": "n-net",
+      "kind": "resource",
+      "type": "google_compute_network",
+      "name": "main",
+      "groupId": "g-net",
+      "position": { "x": 0, "y": 0 },
+      "attributes": {
+        "name": { "kind": "expression", "expr": "\"${var.service_name}-net\"" },
+        "auto_create_subnetworks": { "kind": "literal", "value": false }
+      }
+    },
+    {
+      "id": "n-subnet",
+      "kind": "resource",
+      "type": "google_compute_subnetwork",
+      "name": "app",
+      "groupId": "g-net",
+      "position": { "x": 320, "y": 0 },
+      "attributes": {
+        "name": { "kind": "expression", "expr": "\"${var.service_name}-app\"" },
+        "ip_cidr_range": { "kind": "literal", "value": "10.10.0.0/24" },
+        "region": { "kind": "variable", "name": "region" },
+        "private_ip_google_access": { "kind": "literal", "value": true }
+      }
+    },
+    {
+      "id": "n-fw",
+      "kind": "resource",
+      "type": "google_compute_firewall",
+      "name": "web",
+      "groupId": "g-net",
+      "position": { "x": 320, "y": 100 },
+      "attributes": {
+        "name": { "kind": "expression", "expr": "\"${var.service_name}-web\"" },
+        "source_ranges": { "kind": "literal", "value": ["0.0.0.0/0"] },
+        "target_tags": { "kind": "literal", "value": ["web"] }
+      },
+      "blocks": {
+        "allow": [
+          {
+            "attributes": {
+              "protocol": { "kind": "literal", "value": "tcp" },
+              "ports": { "kind": "literal", "value": ["80", "443"] }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "n-zones",
+      "kind": "data",
+      "type": "google_compute_zones",
+      "name": "available",
+      "groupId": "g-compute",
+      "position": { "x": 320, "y": 260 },
+      "attributes": {
+        "region": { "kind": "variable", "name": "region" }
+      }
+    },
+    {
+      "id": "n-sa",
+      "kind": "resource",
+      "type": "google_service_account",
+      "name": "web",
+      "groupId": "g-compute",
+      "position": { "x": 320, "y": 360 },
+      "attributes": {
+        "account_id": { "kind": "variable", "name": "service_name" },
+        "display_name": { "kind": "literal", "value": "Web servers" }
+      }
+    },
+    {
+      "id": "n-vm",
+      "kind": "resource",
+      "type": "google_compute_instance",
+      "name": "web",
+      "groupId": "g-compute",
+      "position": { "x": 640, "y": 260 },
+      "attributes": {
+        "name": { "kind": "expression", "expr": "\"${var.service_name}-${count.index}\"" },
+        "machine_type": { "kind": "variable", "name": "machine_type" },
+        "zone": { "kind": "expression", "expr": "data.google_compute_zones.available.names[count.index]" },
+        "tags": { "kind": "literal", "value": ["web"] },
+        "labels": { "kind": "expression", "expr": "{\n  service = var.service_name\n}" }
+      },
+      "blocks": {
+        "boot_disk": [
+          {
+            "blocks": {
+              "initialize_params": [
+                {
+                  "attributes": {
+                    "image": { "kind": "literal", "value": "debian-cloud/debian-12" },
+                    "size": { "kind": "literal", "value": 20 }
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "network_interface": [
+          {
+            "attributes": {
+              "subnetwork": { "kind": "reference", "traversal": ["google_compute_subnetwork", "app", "id"] }
+            }
+          }
+        ],
+        "service_account": [
+          {
+            "attributes": {
+              "email": { "kind": "reference", "traversal": ["google_service_account", "web", "email"] },
+              "scopes": { "kind": "literal", "value": ["cloud-platform"] }
+            }
+          }
+        ]
+      },
+      "meta": { "count": { "kind": "variable", "name": "instance_count" } }
+    },
+    {
+      "id": "n-bucket",
+      "kind": "resource",
+      "type": "google_storage_bucket",
+      "name": "assets",
+      "groupId": "g-storage",
+      "position": { "x": 0, "y": 460 },
+      "attributes": {
+        "name": { "kind": "expression", "expr": "\"${var.project_id}-${var.service_name}-assets\"" },
+        "location": { "kind": "literal", "value": "EU" },
+        "uniform_bucket_level_access": { "kind": "literal", "value": true }
+      },
+      "blocks": {
+        "versioning": [
+          { "attributes": { "enabled": { "kind": "literal", "value": true } } }
+        ]
+      }
+    },
+    {
+      "id": "n-iam",
+      "kind": "resource",
+      "type": "google_storage_bucket_iam_member",
+      "name": "web",
+      "groupId": "g-storage",
+      "position": { "x": 640, "y": 460 },
+      "attributes": {
+        "role": { "kind": "literal", "value": "roles/storage.objectViewer" },
+        "member": { "kind": "expression", "expr": "\"serviceAccount:${google_service_account.web.email}\"" }
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "source": "n-subnet",
+      "target": "n-net",
+      "kind": "attribute",
+      "sourceAttr": "network",
+      "targetAttr": "id"
+    },
+    {
+      "id": "e2",
+      "source": "n-fw",
+      "target": "n-net",
+      "kind": "attribute",
+      "sourceAttr": "network",
+      "targetAttr": "name"
+    },
+    {
+      "id": "e3",
+      "source": "n-iam",
+      "target": "n-bucket",
+      "kind": "attribute",
+      "sourceAttr": "bucket",
+      "targetAttr": "name"
+    },
+    { "id": "e4", "source": "n-vm", "target": "n-fw", "kind": "depends_on" }
+  ],
+  "outputs": [
+    {
+      "name": "instance_ids",
+      "value": { "kind": "expression", "expr": "google_compute_instance.web[*].id" },
+      "description": "IDs of the web servers."
+    },
+    {
+      "name": "bucket_url",
+      "value": { "kind": "reference", "traversal": ["google_storage_bucket", "assets", "url"] },
+      "description": "Address of the assets bucket."
+    }
+  ]
+}

@@ -87,6 +87,12 @@ function NodeInspector({ node }: { node: Node }) {
             <>
               <label>Source</label>
               <TextInput label="Module source" mono placeholder="./modules/network" value={node.source ?? ""} parse={(t) => [t.trim()]} onChange={(source) => update({ source }, "source")} />
+              {(node.version || doc.isRegistryModule(node.source ?? "")) && (
+                <>
+                  <label>Version</label>
+                  <TextInput label="Module version" mono placeholder="~> 5.0" value={node.version ?? ""} parse={(t) => [t.trim() || undefined]} onChange={(version) => update({ version }, "version")} />
+                </>
+              )}
             </>
           )}
         </div>
@@ -101,12 +107,13 @@ function NodeInspector({ node }: { node: Node }) {
           <Code label="HCL body" value={node.raw ?? ""} onChange={(text) => update({ raw: text }, "raw")} />
         ) : (
           <>
-            {schema.state === "missing" && <MissingSchema node={node} error={schema.error} />}
+            {schema.state === "missing" && <MissingSchema node={node} error={schema.error} fetchable={schema.fetchable} />}
             {schema.state !== "loading" && (
               <BodyEditor
                 schema={schema.state === "ready" ? schema.schema.block : undefined}
                 settable={schema.state === "ready" ? schema.schema.settable : undefined}
                 body={node}
+                noBlocks={node.kind === "module"}
                 connected={connected}
                 problems={problems}
                 onChange={(body: Body, key) => update({ attributes: body.attributes, blocks: body.blocks }, key)}
@@ -136,11 +143,23 @@ function isRequired(schema: ReturnType<typeof useNodeSchema>, field: string): bo
   return schema.state === "ready" && (schema.schema.block.attributes ?? []).some((a) => a.name === field && a.required === true);
 }
 
-function MissingSchema({ node, error }: { node: Node; error: string }) {
+function MissingSchema({ node, error, fetchable }: { node: Node; error: string; fetchable: boolean }) {
   const project = useStore((s) => s.project);
+  if (!fetchable) return <p className="notice warning">{error}</p>;
+  if (node.kind === "module") {
+    const source = node.source ?? "";
+    return (
+      <FetchSchema
+        key={`${source} ${node.version}`}
+        module={{ source, version: node.version ?? "" }}
+        onDone={(fetched) => {
+          // Pin what was read, so that a later release cannot change what this means.
+          if (fetched && !node.version) useStore.getState().change((p) => doc.updateNode(p, node.id, { version: doc.constraintFor(fetched) }));
+        }}
+      />
+    );
+  }
   const ref = doc.providerRef(project, doc.providerName(node));
-  // Either the schema is not here, or it is and does not know this type.
-  if (error.includes(" has no ")) return <p className="notice warning">{error}</p>;
   return <FetchSchema provider={ref.version ? `${ref.source}@${ref.version}` : ref.source} />;
 }
 
@@ -213,7 +232,7 @@ function Behaviour({ node, dependencies }: { node: Node; dependencies: Edge[] })
     update({ lifecycle: Object.keys(next).length ? next : undefined }, "lifecycle");
   };
   const repeat = meta.forEach ? "forEach" : meta.count ? "count" : "";
-  const aliases = (project.providers ?? []).filter((c) => c.alias && c.name === doc.providerName(node));
+  const choices = node.kind === "module" ? [] : doc.providerChoices(project, node);
   const used = repeat || dependencies.length || meta.dependsOn?.length || meta.lifecycle || meta.provider || node.comment;
 
   return (
@@ -242,13 +261,13 @@ function Behaviour({ node, dependencies }: { node: Node; dependencies: Edge[] })
           {repeat === "count" && <ValueEditor label="count" type={{ kind: "number" }} value={meta.count} onChange={(v) => update({ count: v ?? { kind: "unset" } }, "count")} />}
           {repeat === "forEach" && <ValueEditor label="for_each" type={{ kind: "object" }} value={meta.forEach} onChange={(v) => update({ forEach: v ?? { kind: "unset" } }, "forEach")} />}
         </div>
-        {(aliases.length > 0 || meta.provider) && (
+        {(choices.length > 0 || meta.provider) && (
           <>
             <label>Provider</label>
             <select aria-label="Provider" value={meta.provider ?? ""} onChange={(e) => update({ provider: e.target.value || undefined }, "provider")}>
               <option value="">Default</option>
-              {meta.provider && !aliases.some((c) => `${c.name}.${c.alias}` === meta.provider) && <option>{meta.provider}</option>}
-              {aliases.map((c) => <option key={c.alias}>{`${c.name}.${c.alias}`}</option>)}
+              {meta.provider && !choices.includes(meta.provider) && <option>{meta.provider}</option>}
+              {choices.map((c) => <option key={c}>{c}</option>)}
             </select>
           </>
         )}

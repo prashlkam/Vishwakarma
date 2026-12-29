@@ -1,52 +1,89 @@
 package schema
 
 import (
+	"errors"
 	"fmt"
-	"sort"
 	"strings"
 
 	goversion "github.com/hashicorp/go-version"
 	"github.com/prashanth/vishwakarma/internal/graph"
 )
 
-// ProjectSchemas holds the provider schemas a project uses, keyed by the
-// provider's local name. It implements codegen.AttributeOrdering and
-// codegen.AttributeTyping by sending each node to its own provider's schema.
-type ProjectSchemas map[string]*ProviderSchema
-
-// Missing is a provider a project uses but whose schema could not be loaded.
-type Missing struct {
-	// Ref identifies the provider as `schema fetch` accepts it.
-	Ref string
-	Err error
+// ProjectSchemas holds everything known about what a project's nodes accept
+// and return. It implements codegen.AttributeOrdering and
+// codegen.AttributeTyping by sending each node to its own provider or module.
+type ProjectSchemas struct {
+	// Providers is keyed by the provider's local name.
+	Providers map[string]*ProviderSchema
+	// Modules is keyed by source and version; use Module to look one up.
+	Modules map[string]*ModuleSchema
 }
 
-// LoadProject loads cached schemas for the providers the project's nodes use.
-// It never touches the network. Schemas only refine the output, so a provider
-// without a usable one is reported rather than failing the whole project.
-func (c *Cache) LoadProject(p *graph.Project) (ProjectSchemas, []Missing) {
+// Module returns the schema of the module a node uses.
+func (s ProjectSchemas) Module(n graph.Node) (*ModuleSchema, bool) {
+	if n.Kind != graph.KindModule {
+		return nil, false
+	}
+	m, ok := s.Modules[moduleKey(n)]
+	return m, ok
+}
+
+// Missing is a provider or module a project uses but whose schema could not be
+// loaded.
+type Missing struct {
+	// Ref identifies a provider as `schema fetch` accepts it.
+	Ref string
+	// Module and Version are set instead if it is a module.
+	Module, Version string
+	Err             error
+}
+
+// Fetchable reports whether downloading the schema would help.
+func (m Missing) Fetchable() bool { return errors.Is(m.Err, ErrNotCached) }
+
+// String names what is missing.
+func (m Missing) String() string {
+	if m.Module != "" {
+		return "module " + displayRef(m.Module, m.Version)
+	}
+	return m.Ref
+}
+
+// LoadProject loads schemas for the providers and modules the project's nodes
+// use. Relative module sources start from baseDir. It never touches the
+// network. Schemas only refine the output, so one that is not available is
+// reported rather than failing the whole project.
+func (c *Cache) LoadProject(p *graph.Project, baseDir string) (ProjectSchemas, []Missing) {
+	schemas := ProjectSchemas{Providers: map[string]*ProviderSchema{}, Modules: map[string]*ModuleSchema{}}
 	used := map[string]bool{}
+	modules := map[string]graph.Node{}
 	for _, n := range p.Nodes {
 		if name := ProviderLocalName(n); name != "" {
 			used[name] = true
 		}
+		if n.Kind == graph.KindModule && n.Source != "" {
+			modules[moduleKey(n)] = n
+		}
 	}
-	names := make([]string, 0, len(used))
-	for name := range used {
-		names = append(names, name)
-	}
-	sort.Strings(names)
 
-	schemas := ProjectSchemas{}
 	var missing []Missing
-	for _, name := range names {
+	for _, name := range sortedNames(used) {
 		source, constraint := providerRequirement(p, name)
 		ps, err := c.FindMatching(source, constraint)
 		if err != nil {
 			missing = append(missing, Missing{Ref: displayRef(source, constraint), Err: err})
 			continue
 		}
-		schemas[name] = ps
+		schemas.Providers[name] = ps
+	}
+	for _, key := range sortedNames(modules) {
+		n := modules[key]
+		m, err := c.Module(n.Source, n.Version, baseDir)
+		if err != nil {
+			missing = append(missing, Missing{Module: n.Source, Version: n.Version, Err: err})
+			continue
+		}
+		schemas.Modules[key] = m
 	}
 	return schemas, missing
 }
@@ -86,22 +123,34 @@ func providerRequirement(p *graph.Project, name string) (source, constraint stri
 // A schema outside the constraint is never used: attributes change between
 // major versions, so it could describe a different resource.
 func (c *Cache) FindMatching(source, constraint string) (*ProviderSchema, error) {
-	var constraints goversion.Constraints
-	if strings.TrimSpace(constraint) != "" {
-		var err error
-		if constraints, err = goversion.NewConstraint(constraint); err != nil {
-			return nil, fmt.Errorf("version constraint %q: %w", constraint, err)
-		}
-	}
-
 	_, address := NormalizeSource(source)
 	cached, err := c.Versions(address)
 	if err != nil {
 		return nil, err
 	}
+	version, err := newestMatching(cached, constraint)
+	if err != nil {
+		return nil, err
+	}
+	if version == "" {
+		return nil, fmt.Errorf("%w: %s", ErrNotCached, displayRef(source, constraint))
+	}
+	return c.Get(address, version)
+}
+
+// newestMatching picks the highest version satisfying a constraint, or "" if
+// there is none.
+func newestMatching(versions []string, constraint string) (string, error) {
+	var constraints goversion.Constraints
+	if strings.TrimSpace(constraint) != "" {
+		var err error
+		if constraints, err = goversion.NewConstraint(constraint); err != nil {
+			return "", fmt.Errorf("version constraint %q: %w", constraint, err)
+		}
+	}
 	var best *goversion.Version
-	bestDir := ""
-	for _, s := range cached {
+	bestText := ""
+	for _, s := range versions {
 		v, err := goversion.NewVersion(s)
 		if err != nil {
 			continue
@@ -115,18 +164,18 @@ func (c *Cache) FindMatching(source, constraint string) (*ProviderSchema, error)
 			continue
 		}
 		if best == nil || v.GreaterThan(best) {
-			best, bestDir = v, s
+			best, bestText = v, s
 		}
 	}
-	if best == nil {
-		return nil, fmt.Errorf("%w: %s", ErrNotCached, displayRef(source, constraint))
-	}
-	return c.Get(address, bestDir)
+	return bestText, nil
 }
 
 // AttributeOrder implements codegen.AttributeOrdering.
 func (s ProjectSchemas) AttributeOrder(n graph.Node) []string {
-	ps, ok := s[ProviderLocalName(n)]
+	if m, ok := s.Module(n); ok {
+		return names(m.Settable())
+	}
+	ps, ok := s.Providers[ProviderLocalName(n)]
 	if !ok {
 		return nil
 	}
@@ -135,7 +184,7 @@ func (s ProjectSchemas) AttributeOrder(n graph.Node) []string {
 
 // NestedAttributeOrder implements codegen.AttributeOrdering.
 func (s ProjectSchemas) NestedAttributeOrder(n graph.Node, path []string) []string {
-	ps, ok := s[ProviderLocalName(n)]
+	ps, ok := s.Providers[ProviderLocalName(n)]
 	if !ok {
 		return nil
 	}
@@ -144,9 +193,26 @@ func (s ProjectSchemas) NestedAttributeOrder(n graph.Node, path []string) []stri
 
 // AttributeIsList implements codegen.AttributeTyping.
 func (s ProjectSchemas) AttributeIsList(n graph.Node, attr string) (isList, known bool) {
-	ps, ok := s[ProviderLocalName(n)]
+	if m, ok := s.Module(n); ok {
+		a, _ := m.Inputs.AttributeByName(attr)
+		return a.isList()
+	}
+	ps, ok := s.Providers[ProviderLocalName(n)]
 	if !ok {
 		return false, false
 	}
 	return ps.AttributeIsList(n.Kind, n.Type, attr)
+}
+
+// ReferenceIsList implements codegen.AttributeTyping.
+func (s ProjectSchemas) ReferenceIsList(n graph.Node, attr string) (isList, known bool) {
+	if n.Kind != graph.KindModule {
+		return s.AttributeIsList(n, attr)
+	}
+	m, ok := s.Module(n)
+	if !ok {
+		return false, false
+	}
+	a, _ := m.Output(attr)
+	return a.isList()
 }

@@ -90,6 +90,9 @@ func (g *generator) emitNode(body *hclwrite.Body, r resolved) error {
 	}
 	if n.Kind == graph.KindModule && n.Source != "" {
 		nb.SetAttributeValue("source", cvString(n.Source))
+		if n.Version != "" {
+			nb.SetAttributeValue("version", cvString(n.Version))
+		}
 	}
 
 	if n.Mode == graph.ModeRaw {

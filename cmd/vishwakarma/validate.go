@@ -26,15 +26,12 @@ func cmdValidate(args []string) error {
 	graphPath := fs.String("graph", "", "path to the graph document (.json)")
 	asJSON := fs.Bool("json", false, "emit machine-readable diagnostics")
 	withTerraform := fs.Bool("terraform", false, "check the generated configuration with terraform validate instead of cached provider schemas")
-	dir := fs.String("dir", "", "with --terraform, the directory relative module sources and file paths start from (default: the graph document's directory)")
+	dir := fs.String("dir", "", "the directory relative module sources and file paths start from (default: the graph document's directory)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *graphPath == "" {
 		return fmt.Errorf("validate: --graph is required")
-	}
-	if *dir != "" && !*withTerraform {
-		return fmt.Errorf("validate: --dir only applies with --terraform")
 	}
 
 	p, err := graph.LoadFile(*graphPath)
@@ -46,7 +43,10 @@ func cmdValidate(args []string) error {
 		return reportInvalidGraph(verr, *asJSON)
 	}
 
-	opts, schemas := schemaOptions(p)
+	if *dir == "" {
+		*dir = filepath.Dir(*graphPath)
+	}
+	opts, schemas := schemaOptions(p, *dir)
 	var problems graph.ValidationErrors
 	if !*withTerraform {
 		// Terraform checks all this itself, against the provider version it
@@ -66,9 +66,6 @@ func cmdValidate(args []string) error {
 	var diags []tfcheck.Diagnostic
 	checked := ""
 	if *withTerraform {
-		if *dir == "" {
-			*dir = filepath.Dir(*graphPath)
-		}
 		if diags, err = terraformCheck(p, opts, *dir); err != nil {
 			return err
 		}

@@ -2,8 +2,17 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { errorText, useStore } from "./store";
 
-/** Downloads a provider schema, with progress and a way to stop. */
-export function FetchSchema({ provider, reason, onDone }: { provider: string; reason?: string; onDone?: (ref: string) => void }) {
+interface Props {
+  /** As "source@version". */
+  provider?: string;
+  module?: { source: string; version: string };
+  reason?: string;
+  /** Given the exact version that was fetched. */
+  onDone?: (version: string) => void;
+}
+
+/** Downloads the schema of a provider or module, with progress and a way to stop. */
+export function FetchSchema({ provider, module, reason, onDone }: Props) {
   const [log, setLog] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const running = useRef<AbortController | null>(null);
@@ -18,8 +27,8 @@ export function FetchSchema({ provider, reason, onDone }: { provider: string; re
     setError(null);
     setLog([]);
     try {
-      const ref = await api.fetchSchema(provider, (line) => setLog((l) => [...l.slice(-30), line]), controller.signal);
-      onDone?.(ref);
+      const version = await api.fetchSchema(module ? { module: module.source, version: module.version } : { ref: provider }, (line) => setLog((l) => [...l.slice(-30), line]), controller.signal);
+      onDone?.(version);
       useStore.setState((s) => ({ schemaEpoch: s.schemaEpoch + 1 }));
     } catch (e) {
       if (!controller.signal.aborted) setError(errorText(e));
@@ -31,11 +40,11 @@ export function FetchSchema({ provider, reason, onDone }: { provider: string; re
   return (
     <div className="fetch">
       <p>
-        {reason ?? (
-          <>
-            The schema for <span className="mono">{provider}</span> is not on this computer yet.
-          </>
-        )}
+        {reason ?? (module ? (
+          <>What <span className="mono">{module.source}</span> accepts and returns is not known yet.</>
+        ) : (
+          <>The schema for <span className="mono">{provider}</span> is not on this computer yet.</>
+        ))}
       </p>
       {!terraform && (
         <p className="error-text">
@@ -50,10 +59,10 @@ export function FetchSchema({ provider, reason, onDone }: { provider: string; re
         </>
       ) : (
         <button className="primary" disabled={!terraform} onClick={() => void start()}>
-          {error ? "Try again" : "Fetch schema"}
+          {error ? "Try again" : module ? "Read the module" : "Fetch schema"}
         </button>
       )}
-      {busy && <small className="hint">{log[log.length - 1] ?? "Starting. Large providers take a minute or two."}</small>}
+      {busy && <small className="hint">{log[log.length - 1] ?? (module ? "Starting." : "Starting. Large providers take a minute or two.")}</small>}
       {error && <pre className="error-text">{error}</pre>}
     </div>
   );

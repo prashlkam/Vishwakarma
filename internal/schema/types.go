@@ -394,6 +394,10 @@ func (ps *ProviderSchema) AttributeIsList(kind graph.NodeKind, typeName, attr st
 	if !ok {
 		return false, false
 	}
+	return a.isList()
+}
+
+func (a Attribute) isList() (isList, known bool) {
 	if a.NestedType != nil {
 		return a.NestedType.NestingMode == NestingList || a.NestedType.NestingMode == NestingSet, true
 	}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/prashanth/vishwakarma/internal/codegen"
 	"github.com/prashanth/vishwakarma/internal/graph"
+	"github.com/prashanth/vishwakarma/internal/schema"
 )
 
 func generate(t *testing.T, p *graph.Project) map[string][]byte {
@@ -49,9 +50,13 @@ func node(t *testing.T, p *graph.Project, addr string) graph.Node {
 
 // Exporting, importing, and exporting again must not change a byte.
 func TestExamplesRoundTrip(t *testing.T) {
-	for _, name := range []string{"three-tier-vpc", "raw-escape-hatch"} {
-		t.Run(name, func(t *testing.T) {
-			p, err := graph.LoadFile(filepath.Join("..", "..", "examples", name+".json"))
+	examples, err := filepath.Glob(filepath.Join("..", "..", "examples", "*.json"))
+	if err != nil || len(examples) == 0 {
+		t.Fatalf("no examples found: %v", err)
+	}
+	for _, path := range examples {
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			p, err := graph.LoadFile(path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -410,5 +415,54 @@ func TestCheckRaw(t *testing.T) {
 	}
 	if got := CheckRaw("a = 1\nb = = 2\n"); len(got) == 0 || got[0].Line != 2 {
 		t.Errorf("want an error on line 2, got %v", got)
+	}
+}
+
+// With schemas at hand, an import has to come out the same as without: what an
+// edge would change, or could not express, stays an expression.
+func TestImportWithSchemas(t *testing.T) {
+	list := &schema.Type{Kind: schema.TypeList, ElementType: &schema.Type{Kind: schema.TypeString}}
+	str := &schema.Type{Kind: schema.TypeString}
+	schemas := schema.ProjectSchemas{Providers: map[string]*schema.ProviderSchema{"x": {Resources: map[string]*schema.ResourceSchema{
+		"x_a": {Block: &schema.Block{Attributes: []schema.Attribute{
+			{Name: "one", Type: str, Optional: true}, {Name: "many", Type: list, Optional: true}, {Name: "ids", Type: list, Computed: true}}}},
+	}}}}
+	src := `module "m" {
+  source  = "acme/m/x"
+  version = "~> 1.0"
+}
+resource "x_a" "a" {
+  many = module.m.unknown
+}
+resource "x_a" "b" {
+  many = x_a.a.ids
+}
+resource "x_a" "wrong" {
+  one = x_a.a.ids
+}
+`
+	var seen []string
+	res, err := Files(map[string][]byte{"main.tf": []byte(src)}, func(p *graph.Project) codegen.Options {
+		for _, n := range p.Nodes {
+			seen = append(seen, n.Address()+n.Source+n.Version)
+		}
+		return codegen.Options{Ordering: schemas, Typing: schemas}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(seen, " ") != "module.macme/m/x~> 1.0 x_a.a x_a.b x_a.wrong" {
+		t.Errorf("the nodes should be known when schemas are loaded, got %v", seen)
+	}
+	if n := node(t, res.Project, "module.m"); n.Version != "~> 1.0" || len(n.Attributes) != 0 {
+		t.Errorf("version not read: %+v", n)
+	}
+	if len(res.Project.Edges) != 1 || res.Project.Edges[0].SourceAttr != "many" {
+		t.Errorf("only b's reference is safe as an edge: %+v", res.Project.Edges)
+	}
+	for addr, want := range map[string]string{"x_a.a": "many", "x_a.wrong": "one"} {
+		if !node(t, res.Project, addr).Attributes[want].IsSet() {
+			t.Errorf("%s lost %q", addr, want)
+		}
 	}
 }

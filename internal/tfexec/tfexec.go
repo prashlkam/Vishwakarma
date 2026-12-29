@@ -19,7 +19,7 @@ import (
 )
 
 // ErrNotFound is returned when no terraform binary is available.
-var ErrNotFound = errors.New("terraform was not found; install it from https://developer.hashicorp.com/terraform/install and make sure it is on your PATH")
+var ErrNotFound = errors.New("terraform was not found; run \"vishwakarma setup\" to download it, or install it from https://developer.hashicorp.com/terraform/install and make sure it is on your PATH")
 
 // Terraform runs terraform commands in a working directory.
 type Terraform struct {
@@ -35,13 +35,19 @@ type Terraform struct {
 	Env []string
 }
 
-// Lookup finds the terraform binary.
+// Lookup finds the terraform binary: the user's own if there is one, and
+// otherwise the one Install downloaded.
 func Lookup() (string, error) {
 	path, err := exec.LookPath("terraform")
-	if err != nil {
-		return "", ErrNotFound
+	if err == nil {
+		return path, nil
 	}
-	return path, nil
+	if path, err = ownPath(); err == nil {
+		if _, err = os.Stat(path); err == nil {
+			return path, nil
+		}
+	}
+	return "", ErrNotFound
 }
 
 // New builds a Terraform for a directory, resolving the binary from PATH.
@@ -192,6 +198,12 @@ func (t *Terraform) Init(ctx context.Context) error {
 // without the flag produce no JSON.
 func (t *Terraform) InitJSON(ctx context.Context) ([]byte, error) {
 	return t.run(ctx, "init", "-backend=false", "-input=false", "-json")
+}
+
+// Get downloads the modules a configuration uses, but not its providers.
+func (t *Terraform) Get(ctx context.Context) error {
+	_, err := t.exec(ctx, true, "get", "-no-color")
+	return err
 }
 
 // ProvidersSchema returns the raw output of `terraform providers schema -json`.

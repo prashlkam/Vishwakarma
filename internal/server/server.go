@@ -83,6 +83,7 @@ func New(cfg Config) http.Handler {
 	handle("POST /api/import", s.importDir)
 	handle("GET /api/types", s.types)
 	handle("GET /api/schema", s.schema)
+	handle("GET /api/module", s.module)
 	handle("GET /api/schemas", s.schemas)
 	mux.HandleFunc("POST /api/schemas/fetch", s.fetchSchema)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
@@ -218,10 +219,10 @@ func (s *server) project(r *http.Request) (*graph.Project, *ProjectRequest, erro
 }
 
 func (s *server) options(p *graph.Project) (codegen.Options, schema.ProjectSchemas, []MissingSchema) {
-	schemas, missing := s.Cache.LoadProject(p)
+	schemas, missing := s.Cache.LoadProject(p, s.Dir)
 	out := []MissingSchema{}
 	for _, m := range missing {
-		out = append(out, MissingSchema{Ref: m.Ref, Error: m.Err.Error(), Fetchable: errors.Is(m.Err, schema.ErrNotCached)})
+		out = append(out, MissingSchema{Ref: m.Ref, Module: m.Module, Version: m.Version, Error: m.Err.Error(), Fetchable: m.Fetchable()})
 	}
 	return codegen.Options{Ordering: schemas, Typing: schemas}, schemas, out
 }
@@ -552,6 +553,24 @@ func (s *server) schema(r *http.Request) (any, error) {
 	return out, nil
 }
 
+// module describes a module like a type: its inputs are the arguments, and its
+// outputs are listed separately.
+func (s *server) module(r *http.Request) (any, error) {
+	q := r.URL.Query()
+	m, err := s.Cache.Module(q.Get("source"), q.Get("version"), s.Dir)
+	if errors.Is(err, schema.ErrNotCached) {
+		return nil, &httpError{http.StatusNotFound, err.Error(), nil}
+	}
+	if err != nil {
+		return nil, unprocessable(err)
+	}
+	out := SchemaResponse{Block: m.Inputs, Settable: []string{}, Outputs: m.Outputs, Version: m.Version}
+	for _, a := range m.Settable() {
+		out.Settable = append(out.Settable, a.Name)
+	}
+	return out, nil
+}
+
 func (s *server) schemas(*http.Request) (any, error) {
 	list, err := s.Cache.List()
 	if err != nil {
@@ -560,7 +579,7 @@ func (s *server) schemas(*http.Request) (any, error) {
 	return SchemasResponse{Schemas: append([]schema.Metadata{}, list...)}, nil
 }
 
-// fetchSchema downloads a provider schema, streaming progress as one JSON
+// fetchSchema downloads the schema of a provider or module, streaming progress as one JSON
 // object per line. Closing the connection cancels it.
 func (s *server) fetchSchema(w http.ResponseWriter, r *http.Request) {
 	var req FetchRequest
@@ -585,12 +604,21 @@ func (s *server) fetchSchema(w http.ResponseWriter, r *http.Request) {
 		rc.Flush()
 	}
 	f := &schema.Fetcher{Cache: s.Cache, Log: func(line string) { send(FetchEvent{Log: line}) }}
+	if req.Module != "" {
+		m, err := f.FetchModule(r.Context(), req.Module, req.Version)
+		if err != nil {
+			send(FetchEvent{Error: err.Error()})
+			return
+		}
+		send(FetchEvent{Done: m.Source, Version: m.Version})
+		return
+	}
 	ps, err := f.Fetch(r.Context(), req.Ref, schema.FetchOptions{})
 	if err != nil {
 		send(FetchEvent{Error: err.Error()})
 		return
 	}
-	send(FetchEvent{Done: ps.Source + "@" + ps.Version})
+	send(FetchEvent{Done: ps.Source, Version: ps.Version})
 }
 
 // Serve runs the handler until ctx ends.

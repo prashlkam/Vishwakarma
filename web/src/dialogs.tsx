@@ -78,7 +78,7 @@ function Connect({ a, b }: { a: string; b: string }) {
   if (!na || !nb || !from || !to) return null;
 
   const order = choice === "order";
-  // Modules have whatever outputs they declare, so there is nothing to assume.
+  // Modules return whatever outputs they declare, so there is nothing to assume.
   const attribute = typedAttribute ?? (to.kind === "module" ? "" : "id");
   const sourceAttr = suggestion?.sourceAttr ?? argument.trim();
   const targetAttr = suggestion?.targetAttr ?? attribute.trim();
@@ -118,7 +118,7 @@ function Connect({ a, b }: { a: string; b: string }) {
         {result && (
           <div className="choices" ref={choices} role="radiogroup" aria-label="How to connect them">
             {result.suggestions.length > 1 && result.ambiguous && <p className="hint">Several fit. Pick the one you mean.</p>}
-            {result.suggestions.slice(0, 6).map((s, i) => (
+            {result.suggestions.slice(0, 12).map((s, i) => (
               <label key={i}>
                 <input type="radio" name="choice" checked={choice === String(i)} onChange={() => setChoice(String(i))} />
                 {text(s)}
@@ -153,7 +153,7 @@ function Connect({ a, b }: { a: string; b: string }) {
                   <input className="mono" aria-label="Attribute" placeholder={to.kind === "module" ? "output name" : undefined} list="connect-attributes" value={attribute} onChange={(e) => setAttribute(e.target.value)} />
                 </span>
                 <datalist id="connect-arguments">{schema.state === "ready" && schema.schema.settable.map((n) => <option key={n} value={n} />)}</datalist>
-                <datalist id="connect-attributes">{targetSchema.state === "ready" && targetSchema.schema.block.attributes?.map((x) => <option key={x.name} value={x.name} />)}</datalist>
+                <datalist id="connect-attributes">{targetSchema.state === "ready" && (to.kind === "module" ? targetSchema.schema.outputs : targetSchema.schema.block.attributes)?.map((x) => <option key={x.name} value={x.name} />)}</datalist>
               </>
             )}
           </div>

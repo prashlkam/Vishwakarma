@@ -11,7 +11,9 @@ import "fmt"
 // break loading an older file, and add a migration in Load.
 //
 // Version 2 removed the node-level provider field in favour of meta.provider.
-const SchemaVersion = 2
+// Version 3 gave a module's version a field of its own; it used to be among the
+// attributes.
+const SchemaVersion = 3
 
 // NodeKind is the sort of top-level block a node becomes.
 type NodeKind string
@@ -99,9 +101,10 @@ type Position struct {
 type Node struct {
 	ID         string             `json:"id"`
 	Kind       NodeKind           `json:"kind"`
-	Type       string             `json:"type"`             // e.g. "aws_vpc"; for modules, unused
-	Name       string             `json:"name"`             // HCL label
-	Source     string             `json:"source,omitempty"` // module source
+	Type       string             `json:"type"`              // e.g. "aws_vpc"; for modules, unused
+	Name       string             `json:"name"`              // HCL label
+	Source     string             `json:"source,omitempty"`  // module source
+	Version    string             `json:"version,omitempty"` // module version constraint, for a registry source
 	GroupID    string             `json:"groupId,omitempty"`
 	Mode       NodeMode           `json:"mode,omitempty"`
 	Attributes map[string]Value   `json:"attributes,omitempty"`

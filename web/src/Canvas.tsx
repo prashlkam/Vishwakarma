@@ -20,7 +20,7 @@ const NodeCard = memo(function NodeCard({ data: { node }, selected }: NodeProps<
       <Handle type="target" position={Position.Left} aria-label="Connect" />
       <div className="card-type">
         {node.kind === "data" && "data · "}
-        {node.kind === "module" ? `module · ${node.source ?? ""}` : node.type}
+        {node.kind === "module" ? `module · ${node.source ?? ""}${node.version ? ` ${node.version}` : ""}` : node.type}
       </div>
       <div className="card-name">
         {node.name}

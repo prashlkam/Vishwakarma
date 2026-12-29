@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 
 	"github.com/prashanth/vishwakarma/internal/codegen"
 	"github.com/prashanth/vishwakarma/internal/export"
@@ -29,7 +30,7 @@ func cmdImport(args []string) error {
 	}
 
 	res, err := hclimport.Dir(*dir, func(p *graph.Project) codegen.Options {
-		opts, _ := schemaOptions(p)
+		opts, _ := schemaOptions(p, *dir)
 		return opts
 	})
 	if err != nil {
@@ -91,7 +92,7 @@ func cmdSuggest(args []string) error {
 			return fmt.Errorf("suggest: there is no node %q", name)
 		}
 	}
-	_, schemas := schemaOptions(p)
+	_, schemas := schemaOptions(p, filepath.Dir(*graphPath))
 	result := infer.Between(p, schemas, nodes[0], nodes[1])
 	if *asJSON {
 		return printJSON(result)

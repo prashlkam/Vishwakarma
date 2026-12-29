@@ -89,11 +89,11 @@ func TestLoadProjectRoutesNodesToTheirProvider(t *testing.T) {
 		},
 	}
 
-	schemas, missing := cache.LoadProject(p)
-	if len(schemas) != 3 {
-		t.Errorf("loaded %d schemas, want google, google-beta and random", len(schemas))
+	schemas, missing := cache.LoadProject(p, "")
+	if len(schemas.Providers) != 3 {
+		t.Errorf("loaded %d schemas, want google, google-beta and random", len(schemas.Providers))
 	}
-	// Unused providers, modules, and terraform's own types need no schema.
+	// Unused providers, a module without a source, and terraform's own types need no schema.
 	if len(missing) != 1 || missing[0].Ref != "hashicorp/aws@~> 5.0" {
 		t.Errorf("missing = %+v, want only hashicorp/aws@~> 5.0", missing)
 	}
