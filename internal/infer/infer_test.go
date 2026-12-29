@@ -1,6 +1,9 @@
 package infer
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/prashanth/vishwakarma/internal/graph"
@@ -19,7 +22,7 @@ func testSchemas() schema.ProjectSchemas {
 	res := func(attrs ...schema.Attribute) *schema.ResourceSchema {
 		return &schema.ResourceSchema{Block: &schema.Block{Attributes: append(attrs, out("id"), out("arn"))}}
 	}
-	return schema.ProjectSchemas{"aws": {Source: "hashicorp/aws", Version: "1.0.0", Resources: map[string]*schema.ResourceSchema{
+	return schema.ProjectSchemas{Providers: map[string]*schema.ProviderSchema{"aws": {Source: "hashicorp/aws", Version: "1.0.0", Resources: map[string]*schema.ResourceSchema{
 		"aws_vpc":               res(in("cidr_block", false)),
 		"aws_subnet":            res(in("vpc_id", true), in("cidr_block", false)),
 		"aws_lb":                res(many("subnets"), many("security_groups"), in("name", false)),
@@ -30,7 +33,7 @@ func testSchemas() schema.ProjectSchemas {
 		"aws_lambda_permission": res(in("function_name", true)),
 		"aws_route":             res(in("vpc_peering_connection_id", false)),
 		"aws_peer":              res(in("vpc_id", true), in("peer_vpc_id", true)),
-	}}}
+	}}}}
 }
 
 func TestBetween(t *testing.T) {
@@ -86,5 +89,64 @@ func TestBetweenSkipsWhatIsTaken(t *testing.T) {
 		if got := Between(p, testSchemas(), tc.a, tc.b); len(got.Suggestions) != tc.want {
 			t.Errorf("%s, %s: got %+v, want %d", tc.a, tc.b, got.Suggestions, tc.want)
 		}
+	}
+}
+
+// Modules are matched by the names of their inputs and outputs.
+func TestBetweenModules(t *testing.T) {
+	p := &graph.Project{Nodes: []graph.Node{
+		{ID: "net", Kind: graph.KindModule, Name: "net", Source: "./net"},
+		{ID: "app", Kind: graph.KindModule, Name: "app", Source: "./app"},
+		{ID: "vpc", Kind: graph.KindResource, Type: "aws_vpc", Name: "x"},
+		{ID: "lb", Kind: graph.KindResource, Type: "aws_lb", Name: "x"},
+		{ID: "subnet", Kind: graph.KindResource, Type: "aws_subnet", Name: "x"},
+	}}
+	dir := t.TempDir()
+	for name, src := range map[string]string{
+		"net": `
+output "vpc_id" { value = aws_vpc.v.id }
+output "private_subnets" { value = aws_subnet.p[*].id }
+output "public_subnets" { value = aws_subnet.q[*].id }
+output "name" { value = "x" }`,
+		"app": `
+variable "vpc_id" {}
+variable "subnet_ids" { type = list(string) }
+variable "name" { type = string }`,
+	} {
+		if err := os.MkdirAll(filepath.Join(dir, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name, "main.tf"), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cache, err := schema.NewCache(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, _ := cache.LoadProject(p, dir)
+	schemas := testSchemas()
+	schemas.Modules = loaded.Modules
+	if len(schemas.Modules) != 2 {
+		t.Fatal("the modules were not read")
+	}
+
+	for _, tc := range []struct{ a, b, want string }{
+		{"app", "net", "app.vpc_id=vpc_id app.subnet_ids=private_subnets app.subnet_ids=public_subnets"},
+		{"vpc", "app", "app.vpc_id=id"},
+		{"subnet", "net", "subnet.vpc_id=vpc_id"}, // never a list for a single value
+		{"lb", "net", "lb.subnets=private_subnets lb.subnets=public_subnets"},
+		{"vpc", "net", ""},
+	} {
+		var got []string
+		for _, s := range Between(p, schemas, tc.a, tc.b).Suggestions {
+			got = append(got, s.Source+"."+s.SourceAttr+"="+s.TargetAttr)
+		}
+		if strings.Join(got, " ") != tc.want {
+			t.Errorf("%s, %s: got %v, want %s", tc.a, tc.b, got, tc.want)
+		}
+	}
+	if !Between(p, schemas, "lb", "net").Ambiguous {
+		t.Error("public or private is for the user to decide")
 	}
 }

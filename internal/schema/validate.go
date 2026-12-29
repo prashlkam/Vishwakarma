@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	goversion "github.com/hashicorp/go-version"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/prashanth/vishwakarma/internal/graph"
 	"github.com/zclconf/go-cty/cty"
@@ -45,11 +46,16 @@ func (s ProjectSchemas) Validate(p *graph.Project) graph.ValidationErrors {
 	}
 
 	for _, n := range p.Nodes {
-		ps, ok := s[ProviderLocalName(n)]
+		c.node = n.ID
+		c.providerConfig(p, n)
+		if n.Kind == graph.KindModule {
+			c.module(s, n, byEdge[n.ID])
+			continue
+		}
+		ps, ok := s.Providers[ProviderLocalName(n)]
 		if !ok {
 			continue
 		}
-		c.node = n.ID
 		c.provider = ps.Source + " " + ps.Version
 		block, ok := ps.BlockFor(n.Kind, n.Type)
 		if !ok {
@@ -75,8 +81,9 @@ func (s ProjectSchemas) Validate(p *graph.Project) graph.ValidationErrors {
 }
 
 type checker struct {
-	errs     graph.ValidationErrors
-	node     string
+	errs graph.ValidationErrors
+	node string
+	// provider names the provider or module whose schema is applied.
 	provider string
 }
 
@@ -89,6 +96,9 @@ type scope struct {
 	path     string // field prefix, e.g. "ingress[0]."
 	owner    string // how messages name it, e.g. "aws_vpc" or "ingress[0]"
 	topLevel bool
+	// module is set for a module's arguments, which are its variables: they
+	// can be null, and are never written as blocks.
+	module bool
 }
 
 // Terraform defines these itself on every resource and data source, so they are
@@ -97,6 +107,52 @@ var (
 	metaArguments = map[string]bool{"count": true, "for_each": true, "provider": true, "depends_on": true}
 	metaBlocks    = map[string]bool{"lifecycle": true, "connection": true, "provisioner": true}
 )
+
+// providerConfig checks that the provider configuration a node picks exists.
+func (c *checker) providerConfig(p *graph.Project, n graph.Node) {
+	if n.Meta.Provider == "" {
+		return
+	}
+	if n.Kind == graph.KindModule {
+		c.report("provider", "a module takes its provider configurations from %q, such as { aws = %s }", ProvidersArgument, n.Meta.Provider)
+		return
+	}
+	name, alias, ok := strings.Cut(n.Meta.Provider, ".")
+	if !ok {
+		return // terraform supplies an empty configuration if there is none
+	}
+	for _, pc := range p.Providers {
+		if pc.Name == name && pc.Alias == alias {
+			return
+		}
+	}
+	for _, x := range p.Extras {
+		if strings.Contains(x.HCL, "configuration_aliases") {
+			return // this project is itself a module, and is handed some
+		}
+	}
+	c.report("provider", "there is no configuration of provider %q with the alias %q", name, alias)
+}
+
+// module checks a module's version and its arguments.
+func (c *checker) module(s ProjectSchemas, n graph.Node, fromEdges map[string]bool) {
+	if n.Version != "" {
+		if !IsRegistryModule(n.Source) {
+			c.report("version", "only modules from a registry have versions, and %q is not a registry address", n.Source)
+		} else if _, err := goversion.NewConstraint(n.Version); err != nil {
+			c.report("version", "%q is not a version constraint", n.Version)
+		}
+		if n.Attributes["version"].IsSet() {
+			c.report("version", "the version is set twice")
+		}
+	}
+	m, ok := s.Module(n)
+	if !ok || n.Mode == graph.ModeRaw {
+		return
+	}
+	c.provider = m.String()
+	c.body(scope{owner: n.Address(), topLevel: true, module: true}, m.Inputs, n.Attributes, n.Blocks, fromEdges)
+}
 
 func (c *checker) body(at scope, schema *Block, attrs map[string]graph.Value, blocks map[string][]graph.Block, fromEdges map[string]bool) {
 	if schema == nil {
@@ -141,7 +197,7 @@ func (c *checker) body(at scope, schema *Block, attrs map[string]graph.Value, bl
 		if !a.Required || fromEdges[a.Name] || len(blocks[a.Name]) > 0 || dynamic[a.Name] {
 			continue
 		}
-		if v := attrs[a.Name]; !v.IsSet() || isNull(v) {
+		if v := attrs[a.Name]; !v.IsSet() || isNull(v) && !at.module {
 			c.report(at.path+a.Name, "%s needs a value for %q", at.owner, a.Name)
 		}
 	}
@@ -181,7 +237,7 @@ func (c *checker) readOnly(at scope, name string) {
 }
 
 func (c *checker) unknownArgument(at scope, schema *Block, name string) {
-	if at.topLevel && metaArguments[name] {
+	if at.topLevel && (metaArguments[name] || at.module && (name == "source" || name == "version")) {
 		return
 	}
 	if _, ok := schema.BlockTypeByName(name); ok {
@@ -241,6 +297,10 @@ func (c *checker) blockSchema(at scope, schema *Block, name string) (inner *Bloc
 		c.readOnly(at, name)
 		return nil, 0, false
 	}
+	if at.module {
+		c.report(at.path+name, "%q is an argument of %s, not a block", name, at.owner)
+		return nil, 0, false
+	}
 	// Terraform accepts block syntax for arguments that are lists of objects,
 	// such as a security group's ingress. Anything left out becomes null.
 	if t := a.Type; t != nil && (t.Kind == TypeList || t.Kind == TypeSet) && t.ElementType != nil && t.ElementType.Kind == TypeObject {
@@ -265,13 +325,16 @@ func (c *checker) edgeTarget(s ProjectSchemas, p *graph.Project, e graph.Edge) {
 	if !ok {
 		return
 	}
-	ps, ok := s[ProviderLocalName(*target)]
-	if !ok {
+	ps, isProvider := s.Providers[ProviderLocalName(*target)]
+	module, isModule := s.Module(*target)
+	if !isProvider && !isModule {
 		return
 	}
-	block, ok := ps.BlockFor(target.Kind, target.Type)
-	if !ok || block == nil {
-		return // the target itself has been reported
+	var block *Block
+	if isProvider {
+		if block, ok = ps.BlockFor(target.Kind, target.Type); !ok || block == nil {
+			return // the target itself has been reported
+		}
 	}
 	name := e.TargetAttr
 	if i := strings.IndexAny(name, ".["); i >= 0 {
@@ -279,6 +342,13 @@ func (c *checker) edgeTarget(s ProjectSchemas, p *graph.Project, e graph.Edge) {
 	}
 	if !hclsyntax.ValidIdentifier(name) {
 		return // codegen reports the syntax error
+	}
+	if isModule {
+		if _, ok := module.Output(name); !ok {
+			c.errs = append(c.errs, graph.ValidationError{NodeID: e.Source, EdgeID: e.ID, Field: e.SourceAttr,
+				Message: fmt.Sprintf("%q refers to %s.%s, but the module has no output %q (%s)", e.SourceAttr, target.Address(), e.TargetAttr, name, module)})
+		}
+		return
 	}
 	_, isAttr := block.AttributeByName(name)
 	_, isBlock := block.BlockTypeByName(name)

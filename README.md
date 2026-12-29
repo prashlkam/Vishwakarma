@@ -6,30 +6,47 @@ Most visual Terraform tools run backwards: you write HCL, they draw a picture. V
 
 Open-source, self-hosted, schema-driven. Nothing leaves your machine.
 
-> **Status: M0 to M7 are built.** The canvas, the HTTP API, export with diffs and import all work and are checked against real Terraform. Nothing has been released yet, so for now you build it from source.
+> **Status: every milestone, M0 to M8, is built.** The canvas, the HTTP API, export with diffs, import and modules all work and are checked against real Terraform. Nothing has been released yet, so for now you install it from source.
 
 ## Getting started
 
-You need [Terraform](https://developer.hashicorp.com/terraform/install), Go and Node. Build the canvas once, then the program that contains it:
+> The first release is not out yet, so until then use [From source](#from-source).
+
+One command installs everything, for your user only. On Linux and macOS:
 
 ```bash
-npm --prefix web ci --ignore-scripts && npm --prefix web run build
+curl -fsSL https://github.com/prashlkam/Vishwakarma/releases/latest/download/install.sh | sh
 ```
 
-```bash
-go build ./cmd/vishwakarma
+On Windows, in PowerShell:
+
+```powershell
+irm https://github.com/prashlkam/Vishwakarma/releases/latest/download/install.ps1 | iex
 ```
 
-Put the resulting `vishwakarma` program on your `PATH`. Then, in the folder where your Terraform should live:
+Then, in the folder where your Terraform should live:
 
 ```bash
 vishwakarma
 ```
 
-This opens the canvas in your browser. The project is saved as `.vishwakarma.json` in that folder, and **Export** writes the `.tf` files next to it. The server listens on `127.0.0.1` only and refuses requests from other websites.
+The installer checks the download against its checksum and puts the program on your `PATH`. If you have no Terraform, Vishwakarma downloads the latest one from HashiCorp, checks its signature, and keeps it in `~/.cache/vishwakarma/terraform/` for its own use. Your own Terraform is always used if it is on your `PATH`; you need one there to run `plan` and `apply` yourself. Run the same command again to update. The top of [install.sh](scripts/install.sh) lists the settings.
+
+### From source
+
+With Go and Node installed, this builds and installs the program in one step:
+
+```bash
+git clone https://github.com/prashlkam/Vishwakarma.git && Vishwakarma/scripts/install.sh --from-source
+```
+
+### Using it
+
+`vishwakarma` opens the canvas in your browser. The project is saved as `.vishwakarma.json` in that folder, and **Export** writes the `.tf` files next to it. The server listens on `127.0.0.1` only and refuses requests from other websites.
 
 - **Add** resources from the palette, which comes from the provider's own schema. The first use of a provider downloads that schema.
 - **Connect** two nodes by drawing a line. Likely connections are suggested, and you choose; nothing is connected silently.
+- **Use modules** from a registry, a repository or a local folder. Their inputs become a form and their outputs can be connected. Registry modules are pinned to the version that was read.
 - **Edit** a node as a form, or as HCL for whatever the form cannot express.
 - **Check with Terraform** runs `terraform validate` and shows each problem on its node.
 - **Export** shows a diff first. Files you edited by hand are never replaced without your confirmation.
@@ -49,12 +66,18 @@ go run ./cmd/vishwakarma suggest --graph examples/three-tier-vpc.json <node> <no
 
 `export` stops if it would replace a file that was edited by hand; `--diff` shows the changes without writing, and `--force` replaces the files anyway. It keeps track of what it wrote in `.vishwakarma-export.json`.
 
-A graph document (`examples/*.json`) becomes conventional Terraform, split across `providers.tf`, `variables.tf`, `outputs.tf`, `locals.tf`, and one file per group. Both example projects pass `terraform fmt -check` with an empty diff and `terraform validate` against the real `hashicorp/aws` provider.
+A graph document (`examples/*.json`) becomes conventional Terraform, split across `providers.tf`, `variables.tf`, `outputs.tf`, `locals.tf`, and one file per group. The examples cover AWS, Azure, Google, a project that mixes providers and aliases, and modules. All of them pass `terraform fmt -check` with an empty diff and `terraform validate` against the real providers.
 
 Export uses a cached provider schema when there is one, to put required arguments first and to write edges into list attributes as lists. Fetch the version your project pins, for example:
 
 ```bash
 go run ./cmd/vishwakarma schema fetch "hashicorp/aws@~> 5.0"
+```
+
+Or fetch everything a project uses, modules included:
+
+```bash
+go run ./cmd/vishwakarma schema fetch --graph examples/modules.json
 ```
 
 `validate` checks every node against its cached provider schema, without running Terraform. It reports all problems at once: unknown types, arguments and blocks, missing required arguments, assignments to read-only attributes, literals of the wrong type, and too many or too few blocks. Expressions are not evaluated, and only the type of a raw node is checked.
@@ -87,6 +110,13 @@ Verified against two providers with no code changes between them:
 | `hashicorp/aws` | 6.57.1 | 1687 | 673 | 16.3 MB |
 | `hashicorp/azurerm` | 5.0.1 | 1103 | 394 | 2.7 MB |
 
+Modules are read the same way: their variables and outputs, straight from their source. Modules in a local folder are read afresh every time; others are downloaded once by `terraform get` and cached per version.
+
+```bash
+go run ./cmd/vishwakarma module fetch terraform-aws-modules/vpc/aws --version "~> 5.0"
+go run ./cmd/vishwakarma module show ./examples/modules/service
+```
+
 Fetching a schema does **not** keep the provider binaries — they run to hundreds of megabytes each and only help when fetching a second version of a provider you already have, which the schema cache already makes free. They download into a scratch directory and are discarded with it. Set `TF_PLUGIN_CACHE_DIR` yourself if you want them kept.
 
 ### Design notes
@@ -110,7 +140,7 @@ go test ./...
 npm --prefix web test
 ```
 
-Golden-file tests in `internal/codegen/testdata/` pin the exact output of both examples. Regenerate them deliberately after an intentional change:
+Golden-file tests in `internal/codegen/testdata/` pin the exact output of every example. Regenerate them deliberately after an intentional change:
 
 ```bash
 go test ./internal/codegen -update
@@ -122,10 +152,10 @@ After changing the Go types the canvas uses, regenerate their TypeScript version
 go run ./cmd/gentypes > web/src/types.gen.ts
 ```
 
-To check against real Terraform end to end (needs network on first run to fetch the provider):
+To put every example through export, `terraform fmt`, `terraform validate` and import against real Terraform (the first run downloads a gigabyte or two of providers; name an example to run only that one):
 
 ```bash
-go run ./cmd/vishwakarma export --graph examples/three-tier-vpc.json --out /tmp/vk && cd /tmp/vk && terraform init -backend=false && terraform validate && terraform fmt -check
+scripts/conformance.sh
 ```
 
 `terraform fmt -check` exiting non-zero is a codegen bug, not a formatting nit.
@@ -150,11 +180,11 @@ go run ./cmd/vishwakarma schema fetch aws && go run ./cmd/vishwakarma schema sho
 | M5 | Multi-file layout, raw-mode editor, export diff | done |
 | M6 | Packaging — `npx vishwakarma`, embedded binary | built, not released |
 | M7 | Round-trip import (HCL → canvas) | done |
-| M8 | Multi-provider conformance (`azurerm`, `google`) + module nodes | next |
+| M8 | Multi-provider conformance (`azurerm`, `google`) + module nodes | done |
 
 The full plan is in [docs/BUILD_PLAN.md](docs/BUILD_PLAN.md).
 
-To cut a release, push a tag such as `v0.1.0`: the release workflow builds every platform with `scripts/build.sh` and publishes the GitHub release, plus the npm packages if the `NPM_TOKEN` secret is set.
+To cut a release, push a tag such as `v0.1.0`: the release workflow builds every platform with `scripts/build.sh` and publishes the GitHub release with its installers, plus the npm packages if the `NPM_TOKEN` secret is set.
 
 ## Non-goals
 

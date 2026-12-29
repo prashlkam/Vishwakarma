@@ -68,12 +68,19 @@ func cmdServe(args []string) error {
 		cfg.UI = files
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	// Without terraform the canvas still opens, but has no schemas to offer.
+	if _, err := ensureTerraform(ctx, os.Stdout); ctx.Err() != nil {
+		return nil
+	} else if err != nil {
+		fmt.Fprintf(os.Stderr, "note: %v\nProvider schemas and checks need Terraform. Try again with: vishwakarma setup\n", err)
+	}
+
 	listener, err := listen(*port)
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	url := "http://" + listener.Addr().String()
 	fmt.Printf("Vishwakarma is running at %s\n  project: %s\n  files:   %s\nPress Ctrl+C to stop.\n", url, project, *dir)

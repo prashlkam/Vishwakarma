@@ -49,7 +49,10 @@ func Between(p *graph.Project, schemas schema.ProjectSchemas, a, b string) Resul
 		if x.Score != y.Score {
 			return x.Score > y.Score
 		}
-		return x.SourceAttr < y.SourceAttr
+		if x.SourceAttr != y.SourceAttr {
+			return x.SourceAttr < y.SourceAttr
+		}
+		return x.TargetAttr < y.TargetAttr
 	})
 	s := out.Suggestions
 	out.Ambiguous = len(s) > 1 && s[0].Score-s[1].Score < margin
@@ -61,12 +64,13 @@ func into(p *graph.Project, schemas schema.ProjectSchemas, source, target graph.
 	if source.Mode == graph.ModeRaw {
 		return nil // a raw body is written by hand
 	}
-	sourceBlock, ok := blockOf(schemas, source)
+	arguments, ok := argumentsOf(schemas, source)
 	if !ok {
 		return nil
 	}
+	targetModule, isModule := schemas.Module(target)
 	targetBlock, ok := blockOf(schemas, target)
-	if !ok {
+	if !ok && !isModule {
 		return nil
 	}
 	taken := map[string]bool{}  // single values that already have an edge
@@ -82,9 +86,22 @@ func into(p *graph.Project, schemas schema.ProjectSchemas, source, target graph.
 
 	noun := targetNoun(target.Type)
 	var out []Suggestion
-	for _, a := range sourceBlock.SettableAttributes() {
+	for _, a := range arguments {
 		list, ok := holdsStrings(a)
+		if !ok && source.Kind == graph.KindModule && a.Type.Kind == schema.TypeDynamic {
+			// Plenty of modules leave the types of their variables open.
+			list, ok = isPlural(a.Name), true
+		}
 		if !ok || linked[a.Name] || taken[a.Name] && !list || source.Attributes[a.Name].IsSet() {
+			continue
+		}
+		if isModule {
+			for _, o := range targetModule.Outputs {
+				if score := outputScore(a.Name, list, o, target.Name); score > 0 {
+					out = append(out, Suggestion{Source: source.ID, Target: target.ID, SourceAttr: a.Name,
+						TargetAttr: o.Name, Required: a.Required, List: list, Score: adjust(score, a)})
+				}
+			}
 			continue
 		}
 		stem, wants := split(a.Name)
@@ -96,20 +113,71 @@ func into(p *graph.Project, schemas schema.ProjectSchemas, source, target graph.
 		if !ok {
 			continue
 		}
-		if a.Required {
-			score += 0.15
-		}
-		if a.Deprecated {
-			score -= 0.3
-		}
 		out = append(out, Suggestion{Source: source.ID, Target: target.ID, SourceAttr: a.Name,
-			TargetAttr: targetAttr, Required: a.Required, List: list, Score: score})
+			TargetAttr: targetAttr, Required: a.Required, List: list, Score: adjust(score, a)})
 	}
 	return out
 }
 
+func adjust(score float64, a schema.Attribute) float64 {
+	if a.Required {
+		score += 0.15
+	}
+	if a.Deprecated {
+		score -= 0.3
+	}
+	return score
+}
+
+// argumentsOf lists what can be set on a node: a resource's arguments or a
+// module's inputs.
+func argumentsOf(schemas schema.ProjectSchemas, n graph.Node) ([]schema.Attribute, bool) {
+	if m, ok := schemas.Module(n); ok {
+		return m.Settable(), true
+	}
+	block, ok := blockOf(schemas, n)
+	return block.SettableAttributes(), ok
+}
+
+// outputScore rates a module's output as the value of an argument. Unlike a
+// resource, a module has no type that says what it is, but its outputs are
+// usually named after what they hold: "vpc_id" or "private_subnets".
+func outputScore(arg string, list bool, o schema.Attribute, module string) float64 {
+	outputIsList := isPlural(o.Name)
+	if o.Type != nil {
+		outputIsList = o.Type.Kind != schema.TypeString
+	}
+	if outputIsList && !list {
+		return 0
+	}
+	stem, wants := split(arg)
+	if wants == "" && stem == arg && !strings.Contains(arg, "_") {
+		return 0 // "name" and "region" mean something else everywhere
+	}
+	if o.Name == arg {
+		return 1
+	}
+	outStem, gives := split(o.Name)
+	if outStem == o.Name && (o.Name == "id" || o.Name == "arn" || o.Name == "name") {
+		// The module is the thing itself: "id" of a module called "vpc".
+		if wants != o.Name {
+			return 0
+		}
+		return 0.9 * similarity(stem, module)
+	}
+	if wants != "" && gives != "" && wants != gives {
+		return 0 // an id is not an arn
+	}
+	return 0.95 * similarity(stem, outStem) // "subnet_ids" ~ "private_subnets"
+}
+
+// isPlural guesses from its name whether something holds several values.
+func isPlural(name string) bool {
+	return strings.HasSuffix(name, "s") && !strings.HasSuffix(name, "ss")
+}
+
 func blockOf(schemas schema.ProjectSchemas, n graph.Node) (*schema.Block, bool) {
-	ps, ok := schemas[schema.ProviderLocalName(n)]
+	ps, ok := schemas.Providers[schema.ProviderLocalName(n)]
 	if !ok {
 		return nil, false
 	}

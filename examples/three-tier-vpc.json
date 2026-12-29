@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "name": "three-tier-vpc",
   "terraform": {
     "requiredVersion": ">= 1.5.0"

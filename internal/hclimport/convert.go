@@ -127,6 +127,9 @@ func mergeMeta(n *graph.Node, body graph.Node) {
 	if n.Meta.Provider == "" {
 		n.Meta.Provider = body.Meta.Provider
 	}
+	if n.Kind == graph.KindModule && n.Version == "" {
+		n.Version = body.Version
+	}
 	if n.Meta.Lifecycle == nil {
 		n.Meta.Lifecycle = body.Meta.Lifecycle
 	}

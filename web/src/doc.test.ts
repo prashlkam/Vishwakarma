@@ -139,3 +139,30 @@ describe("small things", () => {
     expect(doc.sameContent(project(), doc.removeEdges(project(), ["e1"]))).toBe(false);
   });
 });
+
+describe("providers and modules", () => {
+  const add = (type: string, provider: string) => {
+    const [p, id] = doc.addNode(project(), { kind: "resource", type, provider }, { x: 0, y: 0 });
+    return doc.nodeById(p, id)!.meta?.provider;
+  };
+
+  it("says which provider a type came from only if the type does not", () => {
+    expect(add("google_thing", "google")).toBeUndefined();
+    expect(add("google_thing", "google-beta")).toBe("google-beta");
+  });
+
+  it("offers aliases and variants of a node's own provider", () => {
+    const p: Project = {
+      ...project(),
+      providers: [{ name: "google" }, { name: "google", alias: "eu" }, { name: "google-beta" }, { name: "aws", alias: "west" }],
+    };
+    expect(doc.providerChoices(p, node("x", "google_thing", "x"))).toEqual(["google.eu", "google-beta"]);
+    expect(doc.providerChoices(p, node("x", "google_thing", "x", { meta: { provider: "google-beta" } }))).toEqual(["google.eu", "google-beta"]);
+  });
+
+  it("knows which module sources have versions", () => {
+    for (const s of ["terraform-aws-modules/vpc/aws", "a/b/c//modules/d", "app.terraform.io/acme/net/aws"]) expect(doc.isRegistryModule(s)).toBe(true);
+    for (const s of ["./modules/net", "../a/b", "github.com/acme/net", "github.com/acme/net/aws", "git::https://x.com/n.git?ref=v1"])
+      expect(doc.isRegistryModule(s)).toBe(false);
+  });
+});

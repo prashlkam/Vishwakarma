@@ -80,13 +80,15 @@ function Problems({ problems }: { problems: Diagnostic[] }) {
   };
   return (
     <div className="problems">
-      {missing.map((m) =>
-        m.fetchable ? (
-          <FetchSchema key={m.ref} provider={m.ref} reason={`${m.ref} is not checked against its schema, because that is not on this computer.`} />
+      {missing.map((m) => {
+        const name = m.ref ?? `${m.module} ${m.version ?? ""}`.trim();
+        if (!m.fetchable) return <p key={name} className="notice error"><span className="mono">{name}</span>: {m.error}</p>;
+        return m.module ? (
+          <FetchSchema key={name} module={{ source: m.module, version: m.version ?? "" }} reason={`${name} is not checked, because its inputs and outputs are not known yet.`} />
         ) : (
-          <p key={m.ref} className="notice error"><span className="mono">{m.ref}</span>: {m.error}</p>
-        ),
-      )}
+          <FetchSchema key={name} provider={name} reason={`${name} is not checked against its schema, because that is not on this computer.`} />
+        );
+      })}
       {problems.length === 0 && missing.length === 0 && <p className="hint">No problems found.</p>}
       <ul>
         {problems.map((d, i) => {

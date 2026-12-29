@@ -17,6 +17,8 @@ interface Props {
   problems?: Diagnostic[];
   /** Arguments edited elsewhere. */
   hide?: string[];
+  /** Set for a module: its arguments are never written as blocks. */
+  noBlocks?: boolean;
 }
 
 /**
@@ -37,12 +39,12 @@ export function writtenAsBlock(a: SchemaAttribute): SchemaBlockType | null {
 }
 
 /** Edits arguments and nested blocks, to any depth. */
-export function BodyEditor({ schema, settable, body, onChange, connected = {}, problems = [], hide = [] }: Props) {
+export function BodyEditor({ schema, settable, body, onChange, connected = {}, problems = [], hide = [], noBlocks = false }: Props) {
   const [opened, setOpened] = useState<string[]>([]);
   const attributes = new Map((schema?.attributes ?? []).map((a) => [a.name, a]));
   const blockTypes = new Map((schema?.blockTypes ?? []).map((b) => [b.name, b]));
   for (const a of attributes.values()) {
-    const block = body.attributes?.[a.name] === undefined && connected[a.name] === undefined && writtenAsBlock(a);
+    const block = !noBlocks && body.attributes?.[a.name] === undefined && connected[a.name] === undefined && writtenAsBlock(a);
     if (block) blockTypes.set(a.name, block);
   }
   const offered = (settable ?? [...attributes.values()].filter((a) => a.required || a.optional).map((a) => a.name)).filter(
@@ -108,6 +110,7 @@ export function BodyEditor({ schema, settable, body, onChange, connected = {}, p
       ))}
       <AddArgument
         strict={schema !== undefined}
+        noBlocks={noBlocks}
         attributes={offered.filter((n) => !names.includes(n) && !hide.includes(n)).map((n) => attributes.get(n)!)}
         blocks={[...blockTypes.values()].filter((b) => !shownBlocks.includes(b.name))}
         onAttribute={(name) => setOpened([...opened, name])}
@@ -187,7 +190,7 @@ function BlockList({ type, schema, list, onChange }: { type: string; schema?: Sc
   );
 }
 
-function AddArgument({ strict, attributes, blocks, onAttribute, onBlock }: { strict: boolean; attributes: SchemaAttribute[]; blocks: SchemaBlockType[]; onAttribute: (name: string) => void; onBlock: (name: string) => void }) {
+function AddArgument({ strict, noBlocks, attributes, blocks, onAttribute, onBlock }: { strict: boolean; noBlocks: boolean; attributes: SchemaAttribute[]; blocks: SchemaBlockType[]; onAttribute: (name: string) => void; onBlock: (name: string) => void }) {
   const [query, setQuery] = useState<string | null>(null);
   if (strict && attributes.length + blocks.length === 0) return null;
   if (query === null)
@@ -241,7 +244,7 @@ function AddArgument({ strict, attributes, blocks, onAttribute, onBlock }: { str
         {free && (
           <>
             <li><button onClick={() => pick({ name: query.trim(), block: false })}>Add argument <span className="mono">{query.trim()}</span></button></li>
-            <li><button onClick={() => pick({ name: query.trim(), block: true })}>Add block <span className="mono">{query.trim()}</span></button></li>
+            {!noBlocks && <li><button onClick={() => pick({ name: query.trim(), block: true })}>Add block <span className="mono">{query.trim()}</span></button></li>}
           </>
         )}
         {strict && options.length === 0 && <li className="hint">Nothing matches.</li>}

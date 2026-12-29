@@ -9,8 +9,8 @@ import (
 )
 
 var (
-	_ AttributeOrdering = schema.ProjectSchemas(nil)
-	_ AttributeTyping   = schema.ProjectSchemas(nil)
+	_ AttributeOrdering = schema.ProjectSchemas{}
+	_ AttributeTyping   = schema.ProjectSchemas{}
 )
 
 // fakeTyping maps "type.attr" to whether it is a list. Anything absent is
@@ -20,6 +20,10 @@ type fakeTyping map[string]bool
 func (f fakeTyping) AttributeIsList(n graph.Node, attr string) (isList, known bool) {
 	isList, known = f[n.Type+"."+attr]
 	return isList, known
+}
+
+func (f fakeTyping) ReferenceIsList(n graph.Node, attr string) (isList, known bool) {
+	return f.AttributeIsList(n, attr)
 }
 
 // Each edge used to replace the one before it, so wiring two subnets to a load
@@ -158,11 +162,11 @@ func TestNodeProviderReachesOutput(t *testing.T) {
 // Nested blocks follow schema order too, including inside a dynamic block.
 func TestNestedBlockOrder(t *testing.T) {
 	str := &schema.Type{Kind: schema.TypeString}
-	schemas := schema.ProjectSchemas{"x": {Resources: map[string]*schema.ResourceSchema{"x_y": {Block: &schema.Block{
+	schemas := schema.ProjectSchemas{Providers: map[string]*schema.ProviderSchema{"x": {Resources: map[string]*schema.ResourceSchema{"x_y": {Block: &schema.Block{
 		BlockTypes: []schema.BlockType{{Name: "rule", NestingMode: schema.NestingList, Block: &schema.Block{Attributes: []schema.Attribute{
 			{Name: "alpha", Type: str, Optional: true}, {Name: "zulu", Type: str, Required: true},
 		}}}},
-	}}}}}
+	}}}}}}
 	rule := graph.Block{Attributes: map[string]graph.Value{"alpha": graph.Str("a"), "zulu": graph.Str("z")}}
 	for name, blocks := range map[string]map[string][]graph.Block{
 		"plain": {"rule": {rule}},

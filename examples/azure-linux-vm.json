@@ -1,0 +1,302 @@
+{
+  "version": 3,
+  "name": "azure-linux-vm",
+  "terraform": { "requiredVersion": ">= 1.5.0" },
+  "providers": [
+    {
+      "name": "azurerm",
+      "source": "hashicorp/azurerm",
+      "version": "~> 5.0",
+      "config": { "subscription_id": { "kind": "variable", "name": "subscription_id" } },
+      "blocks": {
+        "features": [
+          {}
+        ]
+      }
+    }
+  ],
+  "groups": [
+    { "id": "g-net", "name": "networking" },
+    { "id": "g-compute", "name": "compute" }
+  ],
+  "variables": [
+    { "name": "subscription_id", "type": "string", "description": "Azure subscription to deploy into." },
+    {
+      "name": "location",
+      "type": "string",
+      "description": "Azure region.",
+      "default": { "kind": "literal", "value": "westeurope" }
+    },
+    {
+      "name": "project_name",
+      "type": "string",
+      "description": "Prefix for every name.",
+      "default": { "kind": "literal", "value": "shop" }
+    },
+    { "name": "admin_cidr", "type": "string", "description": "Address range that may connect with SSH." },
+    { "name": "ssh_public_key", "type": "string", "description": "Public key for the azureuser account." },
+    {
+      "name": "vm_size",
+      "type": "string",
+      "description": "Size of the virtual machine.",
+      "default": { "kind": "literal", "value": "Standard_B2s" }
+    }
+  ],
+  "locals": [
+    { "name": "prefix", "value": { "kind": "expression", "expr": "\"${var.project_name}-app\"" } },
+    { "name": "tags", "value": { "kind": "expression", "expr": "{\n  project = var.project_name\n}" } }
+  ],
+  "nodes": [
+    {
+      "id": "n-rg",
+      "kind": "resource",
+      "type": "azurerm_resource_group",
+      "name": "main",
+      "position": { "x": 0, "y": 0 },
+      "attributes": {
+        "name": { "kind": "expression", "expr": "\"${local.prefix}-rg\"" },
+        "location": { "kind": "variable", "name": "location" },
+        "tags": { "kind": "reference", "traversal": ["local", "tags"] }
+      }
+    },
+    {
+      "id": "n-vnet",
+      "kind": "resource",
+      "type": "azurerm_virtual_network",
+      "name": "main",
+      "groupId": "g-net",
+      "position": { "x": 320, "y": 0 },
+      "attributes": {
+        "name": { "kind": "expression", "expr": "\"${local.prefix}-vnet\"" },
+        "address_space": { "kind": "literal", "value": ["10.0.0.0/16"] },
+        "tags": { "kind": "reference", "traversal": ["local", "tags"] }
+      }
+    },
+    {
+      "id": "n-subnet",
+      "kind": "resource",
+      "type": "azurerm_subnet",
+      "name": "app",
+      "groupId": "g-net",
+      "position": { "x": 640, "y": 0 },
+      "attributes": {
+        "name": { "kind": "literal", "value": "app" },
+        "address_prefixes": { "kind": "literal", "value": ["10.0.1.0/24"] }
+      }
+    },
+    {
+      "id": "n-nsg",
+      "kind": "resource",
+      "type": "azurerm_network_security_group",
+      "name": "app",
+      "groupId": "g-net",
+      "position": { "x": 320, "y": 120 },
+      "attributes": {
+        "name": { "kind": "expression", "expr": "\"${local.prefix}-nsg\"" },
+        "tags": { "kind": "reference", "traversal": ["local", "tags"] }
+      },
+      "blocks": {
+        "security_rule": [
+          {
+            "attributes": {
+              "name": { "kind": "literal", "value": "ssh" },
+              "priority": { "kind": "literal", "value": 100 },
+              "direction": { "kind": "literal", "value": "Inbound" },
+              "access": { "kind": "literal", "value": "Allow" },
+              "protocol": { "kind": "literal", "value": "Tcp" },
+              "source_port_range": { "kind": "literal", "value": "*" },
+              "destination_port_range": { "kind": "literal", "value": "22" },
+              "source_address_prefix": { "kind": "variable", "name": "admin_cidr" },
+              "destination_address_prefix": { "kind": "literal", "value": "*" }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "n-assoc",
+      "kind": "resource",
+      "type": "azurerm_subnet_network_security_group_association",
+      "name": "app",
+      "groupId": "g-net",
+      "position": { "x": 960, "y": 120 }
+    },
+    {
+      "id": "n-nic",
+      "kind": "resource",
+      "type": "azurerm_network_interface",
+      "name": "app",
+      "groupId": "g-net",
+      "position": { "x": 960, "y": 0 },
+      "attributes": {
+        "name": { "kind": "expression", "expr": "\"${local.prefix}-nic\"" },
+        "tags": { "kind": "reference", "traversal": ["local", "tags"] }
+      },
+      "blocks": {
+        "ip_configuration": [
+          {
+            "attributes": {
+              "name": { "kind": "literal", "value": "internal" },
+              "subnet_id": { "kind": "reference", "traversal": ["azurerm_subnet", "app", "id"] },
+              "private_ip_address_allocation": { "kind": "literal", "value": "Dynamic" }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "n-vm",
+      "kind": "resource",
+      "type": "azurerm_linux_virtual_machine",
+      "name": "app",
+      "groupId": "g-compute",
+      "position": { "x": 1280, "y": 0 },
+      "attributes": {
+        "name": { "kind": "expression", "expr": "\"${local.prefix}-vm\"" },
+        "size": { "kind": "variable", "name": "vm_size" },
+        "admin_username": { "kind": "literal", "value": "azureuser" },
+        "network_interface_ids": { "kind": "expression", "expr": "[azurerm_network_interface.app.id]" },
+        "tags": { "kind": "reference", "traversal": ["local", "tags"] }
+      },
+      "blocks": {
+        "admin_ssh_key": [
+          {
+            "attributes": {
+              "username": { "kind": "literal", "value": "azureuser" },
+              "public_key": { "kind": "variable", "name": "ssh_public_key" }
+            }
+          }
+        ],
+        "os_disk": [
+          {
+            "attributes": {
+              "caching": { "kind": "literal", "value": "ReadWrite" },
+              "storage_account_type": { "kind": "literal", "value": "StandardSSD_LRS" }
+            }
+          }
+        ],
+        "source_image_reference": [
+          {
+            "attributes": {
+              "publisher": { "kind": "literal", "value": "Canonical" },
+              "offer": { "kind": "literal", "value": "ubuntu-24_04-lts" },
+              "sku": { "kind": "literal", "value": "server" },
+              "version": { "kind": "literal", "value": "latest" }
+            }
+          }
+        ]
+      },
+      "meta": { "lifecycle": { "ignoreChanges": ["source_image_reference"] } }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "source": "n-vnet",
+      "target": "n-rg",
+      "kind": "attribute",
+      "sourceAttr": "resource_group_name",
+      "targetAttr": "name"
+    },
+    {
+      "id": "e2",
+      "source": "n-subnet",
+      "target": "n-rg",
+      "kind": "attribute",
+      "sourceAttr": "resource_group_name",
+      "targetAttr": "name"
+    },
+    {
+      "id": "e3",
+      "source": "n-nsg",
+      "target": "n-rg",
+      "kind": "attribute",
+      "sourceAttr": "resource_group_name",
+      "targetAttr": "name"
+    },
+    {
+      "id": "e4",
+      "source": "n-nic",
+      "target": "n-rg",
+      "kind": "attribute",
+      "sourceAttr": "resource_group_name",
+      "targetAttr": "name"
+    },
+    {
+      "id": "e5",
+      "source": "n-vm",
+      "target": "n-rg",
+      "kind": "attribute",
+      "sourceAttr": "resource_group_name",
+      "targetAttr": "name"
+    },
+    {
+      "id": "e6",
+      "source": "n-vnet",
+      "target": "n-rg",
+      "kind": "attribute",
+      "sourceAttr": "location",
+      "targetAttr": "location"
+    },
+    {
+      "id": "e7",
+      "source": "n-nsg",
+      "target": "n-rg",
+      "kind": "attribute",
+      "sourceAttr": "location",
+      "targetAttr": "location"
+    },
+    {
+      "id": "e8",
+      "source": "n-nic",
+      "target": "n-rg",
+      "kind": "attribute",
+      "sourceAttr": "location",
+      "targetAttr": "location"
+    },
+    {
+      "id": "e9",
+      "source": "n-vm",
+      "target": "n-rg",
+      "kind": "attribute",
+      "sourceAttr": "location",
+      "targetAttr": "location"
+    },
+    {
+      "id": "e10",
+      "source": "n-subnet",
+      "target": "n-vnet",
+      "kind": "attribute",
+      "sourceAttr": "virtual_network_name",
+      "targetAttr": "name"
+    },
+    {
+      "id": "e11",
+      "source": "n-assoc",
+      "target": "n-subnet",
+      "kind": "attribute",
+      "sourceAttr": "subnet_id",
+      "targetAttr": "id"
+    },
+    {
+      "id": "e12",
+      "source": "n-assoc",
+      "target": "n-nsg",
+      "kind": "attribute",
+      "sourceAttr": "network_security_group_id",
+      "targetAttr": "id"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "vm_id",
+      "value": { "kind": "reference", "traversal": ["azurerm_linux_virtual_machine", "app", "id"] },
+      "description": "ID of the virtual machine."
+    },
+    {
+      "name": "private_ip",
+      "value": { "kind": "reference", "traversal": ["azurerm_network_interface", "app", "private_ip_address"] },
+      "description": "Private address of the virtual machine."
+    }
+  ]
+}

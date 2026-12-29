@@ -66,7 +66,7 @@ func TestLoadMigratesNodeProvider(t *testing.T) {
 		{"empty", doc("1", `"provider":""`), "", ""},
 		{"conflict", doc("1", `"provider":"aws.west","meta":{"provider":"aws.east"}`), "", "conflicts"},
 		{"rejected in version 2", doc("2", `"provider":"aws.west"`), "", "unknown field"},
-		{"newer version", doc("3", `"meta":{}`), "", "newer than supported"},
+		{"newer version", doc("4", `"meta":{}`), "", "newer than supported"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -85,6 +85,28 @@ func TestLoadMigratesNodeProvider(t *testing.T) {
 				t.Errorf("version = %d, want %d", p.Version, SchemaVersion)
 			}
 		})
+	}
+}
+
+// A module's version used to be stored among its inputs.
+func TestLoadMigratesModuleVersion(t *testing.T) {
+	const doc = `{"version":%V,"terraform":{},"nodes":[{"id":"n","kind":"%K","type":"t","name":"n","source":"a/b/c","position":{"x":0,"y":0},
+		"attributes":{"version":%A,"cidr":{"kind":"literal","value":"x"}}}]}`
+	for _, tc := range []struct{ name, version, kind, attr, want string }{
+		{"module", "2", "module", `{"kind":"literal","value":"~> 5.0"}`, "~> 5.0"},
+		{"from version 1", "1", "module", `{"kind":"literal","value":"~> 5.0"}`, "~> 5.0"},
+		{"an expression has to stay", "2", "module", `{"kind":"variable","name":"v"}`, ""},
+		{"a resource's own argument", "2", "resource", `{"kind":"literal","value":"8.0"}`, ""},
+		{"current format", "3", "module", `{"kind":"literal","value":"~> 5.0"}`, ""},
+	} {
+		p, err := Load(strings.NewReader(strings.NewReplacer("%V", tc.version, "%K", tc.kind, "%A", tc.attr).Replace(doc)))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		n := p.Nodes[0]
+		if _, kept := n.Attributes["version"]; n.Version != tc.want || kept != (tc.want == "") || !n.Attributes["cidr"].IsSet() {
+			t.Errorf("%s: version %q, attributes %v", tc.name, n.Version, n.Attributes)
+		}
 	}
 }
 

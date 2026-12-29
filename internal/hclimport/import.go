@@ -7,6 +7,7 @@
 package hclimport
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -42,7 +43,8 @@ type Result struct {
 	Contents map[string][]byte `json:"-"`
 }
 
-// OptionsFunc supplies codegen options once the project's providers are known.
+// OptionsFunc supplies codegen options once the project's providers are known,
+// along with the type, source and meta-arguments of its nodes.
 type OptionsFunc func(*graph.Project) codegen.Options
 
 // Dir imports every .tf file directly inside dir.
@@ -116,6 +118,10 @@ func Files(contents map[string][]byte, options OptionsFunc) (*Result, error) {
 	}
 	im.addPinnedProviders()
 
+	// Which schemas to load depends on the nodes.
+	for _, p := range im.order {
+		im.project.Nodes = append(im.project.Nodes, p.node)
+	}
 	opts := codegen.Options{}
 	if options != nil {
 		opts = options(im.project)
@@ -258,13 +264,15 @@ func (im *importer) addNode(f *source, b *hclsyntax.Block) error {
 	return nil
 }
 
-func (im *importer) idTaken(id string) bool {
+func (im *importer) idTaken(id string) bool { return im.byID(id) != nil }
+
+func (im *importer) byID(id string) *pending {
 	for _, p := range im.order {
 		if p.node.ID == id {
-			return true
+			return p
 		}
 	}
-	return false
+	return nil
 }
 
 // groupFor returns the group standing for a file, creating it if needed.
@@ -360,6 +368,15 @@ func (im *importer) convertNodes(opts codegen.Options) error {
 			im.project.Edges = append(im.project.Edges, p.edges...)
 		}
 		result, err := codegen.Generate(im.project, opts)
+		var broken *codegen.NodeError
+		if errors.As(err, &broken) {
+			// Edges that contradict the schema cannot be generated, but the
+			// original text always can.
+			if p := im.byID(broken.NodeID); p != nil && level[p] < asRaw {
+				level[p]++
+				continue
+			}
+		}
 		if err != nil {
 			return fmt.Errorf("the configuration was read, but cannot be generated again: %w", err)
 		}
@@ -467,6 +484,8 @@ func (p *pending) isMeta(name string) bool {
 		return p.node.Meta.Provider != ""
 	case "source":
 		return p.node.Kind == graph.KindModule && p.node.Source != ""
+	case "version":
+		return p.node.Kind == graph.KindModule && p.node.Version != ""
 	case "depends_on":
 		for _, e := range p.edges {
 			if e.Kind == graph.EdgeDependsOn {
@@ -492,6 +511,9 @@ func readMeta(p *pending) {
 	}
 	if a, ok := attrs["source"]; ok && n.Kind == graph.KindModule {
 		n.Source, _ = stringLiteral(a.Expr)
+	}
+	if a, ok := attrs["version"]; ok && n.Kind == graph.KindModule {
+		n.Version, _ = stringLiteral(a.Expr)
 	}
 	var found []*hclsyntax.Block
 	for _, b := range p.block.Body.Blocks {

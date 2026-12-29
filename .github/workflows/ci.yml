@@ -45,9 +45,59 @@ jobs:
       - run: npm run build
         working-directory: web
 
-  # Generates both examples and has terraform judge them, against the real
-  # provider, then imports the result and expects the same files back.
+  # Installs from a stand-in for a release, the way a new user would.
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      VISHWAKARMA_DOWNLOAD_URL: http://127.0.0.1:8765
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build a release for this system
+        shell: bash
+        run: |
+          mkdir release
+          name="vishwakarma_$(go env GOOS)_$(go env GOARCH)$(go env GOEXE)"
+          go build -ldflags "-X main.version=0.0.1-ci" -o "release/$name" ./cmd/vishwakarma
+          cd release
+          if command -v sha256sum >/dev/null; then sha256sum "$name"; else shasum -a 256 "$name"; fi > checksums.txt
+      - name: Install (Linux, macOS)
+        if: runner.os != 'Windows'
+        run: |
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory release &
+          sleep 2
+          sh < scripts/install.sh
+          sh < scripts/install.sh
+          ~/.local/bin/vishwakarma version | grep -F 0.0.1-ci
+          ~/.local/bin/vishwakarma setup
+      - name: Install (Windows PowerShell)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $server = Start-Process python -ArgumentList '-m http.server 8765 --bind 127.0.0.1 --directory release' -PassThru
+          Start-Sleep 3
+          Get-Content -Raw scripts/install.ps1 | Invoke-Expression
+          Get-Content -Raw scripts/install.ps1 | Invoke-Expression
+          if ((vishwakarma version) -ne 'vishwakarma 0.0.1-ci') { throw 'The wrong version was installed' }
+          vishwakarma setup
+          if ($LASTEXITCODE -ne 0) { throw 'setup failed' }
+          if ([Environment]::GetEnvironmentVariable('Path', 'User') -notlike '*Programs\Vishwakarma*') { throw 'PATH was not changed' }
+          Stop-Process $server.Id
+
+  # Generates every example and has terraform judge it, against the real
+  # providers, then imports the result and expects the same files back.
+  # One job each, since the providers together would strain a runner's disk.
   terraform:
+    strategy:
+      fail-fast: false
+      matrix:
+        example: [azure-linux-vm, google-web-service, modules, multi-provider, raw-escape-hatch, three-tier-vpc]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -57,17 +107,4 @@ jobs:
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_wrapper: false
-      - run: go build -o vishwakarma ./cmd/vishwakarma
-      - run: ./vishwakarma schema fetch "hashicorp/aws@~> 5.0"
-      - name: Export, validate, import, compare
-        run: |
-          set -euo pipefail
-          for example in three-tier-vpc raw-escape-hatch; do
-            first="$RUNNER_TEMP/$example" again="$RUNNER_TEMP/$example-again"
-            ./vishwakarma export --graph "examples/$example.json" --out "$first"
-            terraform fmt -check -diff "$first"
-            ./vishwakarma validate --graph "examples/$example.json" --terraform
-            ./vishwakarma import --dir "$first" --out "$RUNNER_TEMP/$example.json"
-            ./vishwakarma export --graph "$RUNNER_TEMP/$example.json" --out "$again"
-            diff -r -x .vishwakarma-export.json "$first" "$again"
-          done
+      - run: scripts/conformance.sh ${{ matrix.example }}

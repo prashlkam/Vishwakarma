@@ -14,7 +14,7 @@ type edgeRef struct {
 	// wrapped in another one.
 	list bool
 	// uncertain is set when the schema cannot say how deeply the reference
-	// nests: module outputs have no schema, and a splat over a list attribute
+	// nests: module outputs declare no type, and a splat over a list attribute
 	// is a list of lists.
 	uncertain bool
 }
@@ -23,7 +23,10 @@ type edgeRef struct {
 // the instance it selects when the target uses count or for_each.
 func (g *generator) edgeReference(e graph.Edge, target graph.Node) edgeRef {
 	addr := target.Address()
-	attrIsList, known := g.attributeIsList(target, e.TargetAttr)
+	attrIsList, known := false, false
+	if g.opts.Typing != nil {
+		attrIsList, known = g.opts.Typing.ReferenceIsList(target, e.TargetAttr)
+	}
 	switch e.TargetInstance {
 	case "":
 		return edgeRef{src: addr + "." + e.TargetAttr, list: attrIsList, uncertain: !known}

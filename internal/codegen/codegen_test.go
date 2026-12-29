@@ -17,14 +17,19 @@ var update = flag.Bool("update", false, "rewrite golden files")
 // regression net for output quality: any change that makes generated HCL uglier
 // shows up here as a diff a human has to look at and approve.
 //
-// Both examples are also verified against real Terraform; see the Verification
-// section of README.md for the command.
+// The examples are also verified against real Terraform, by
+// scripts/conformance.sh.
 func TestGolden(t *testing.T) {
-	examples := []string{"three-tier-vpc", "raw-escape-hatch"}
+	// Every example, so that one cannot be added without its golden files.
+	examples, err := filepath.Glob(filepath.Join("..", "..", "examples", "*.json"))
+	if err != nil || len(examples) == 0 {
+		t.Fatalf("no examples found: %v", err)
+	}
 
-	for _, name := range examples {
+	for _, path := range examples {
+		name := strings.TrimSuffix(filepath.Base(path), ".json")
 		t.Run(name, func(t *testing.T) {
-			p, err := graph.LoadFile(filepath.Join("..", "..", "examples", name+".json"))
+			p, err := graph.LoadFile(path)
 			if err != nil {
 				t.Fatalf("loading example: %v", err)
 			}

@@ -1,0 +1,144 @@
+{
+  "version": 3,
+  "name": "modules",
+  "terraform": { "requiredVersion": ">= 1.5.0" },
+  "providers": [
+    {
+      "name": "aws",
+      "source": "hashicorp/aws",
+      "version": "~> 5.0",
+      "config": { "region": { "kind": "literal", "value": "eu-west-1" } }
+    },
+    { "name": "aws", "alias": "replica", "config": { "region": { "kind": "literal", "value": "us-east-1" } } }
+  ],
+  "groups": [
+    { "id": "g-net", "name": "networking" }
+  ],
+  "variables": [
+    {
+      "name": "name",
+      "type": "string",
+      "description": "Prefix for every name.",
+      "default": { "kind": "literal", "value": "shop" }
+    }
+  ],
+  "nodes": [
+    {
+      "id": "n-vpc",
+      "kind": "module",
+      "type": "",
+      "name": "vpc",
+      "source": "terraform-aws-modules/vpc/aws",
+      "version": "~> 5.0",
+      "groupId": "g-net",
+      "position": { "x": 0, "y": 0 },
+      "attributes": {
+        "name": { "kind": "variable", "name": "name" },
+        "cidr": { "kind": "literal", "value": "10.0.0.0/16" },
+        "azs": { "kind": "literal", "value": ["eu-west-1a", "eu-west-1b"] },
+        "private_subnets": { "kind": "literal", "value": ["10.0.1.0/24", "10.0.2.0/24"] }
+      },
+      "comment": "From the public registry, so its version is pinned."
+    },
+    {
+      "id": "n-sg",
+      "kind": "resource",
+      "type": "aws_security_group",
+      "name": "clients",
+      "groupId": "g-net",
+      "position": { "x": 320, "y": 0 },
+      "attributes": {
+        "name": { "kind": "expression", "expr": "\"${var.name}-clients\"" }
+      }
+    },
+    {
+      "id": "n-service",
+      "kind": "module",
+      "type": "",
+      "name": "service",
+      "source": "./modules/service",
+      "position": { "x": 640, "y": 0 },
+      "attributes": {
+        "name": { "kind": "variable", "name": "name" },
+        "ports": { "kind": "literal", "value": [80, 443] }
+      }
+    },
+    {
+      "id": "n-logs",
+      "kind": "module",
+      "type": "",
+      "name": "logs",
+      "source": "./modules/bucket",
+      "position": { "x": 0, "y": 160 },
+      "attributes": {
+        "name": { "kind": "expression", "expr": "\"${var.name}-logs\"" }
+      }
+    },
+    {
+      "id": "n-backup",
+      "kind": "module",
+      "type": "",
+      "name": "backup",
+      "source": "./modules/bucket",
+      "position": { "x": 0, "y": 260 },
+      "attributes": {
+        "name": { "kind": "expression", "expr": "\"${var.name}-backup\"" },
+        "providers": { "kind": "expression", "expr": "{\n  aws = aws.replica\n}" }
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "source": "n-sg",
+      "target": "n-vpc",
+      "kind": "attribute",
+      "sourceAttr": "vpc_id",
+      "targetAttr": "vpc_id"
+    },
+    {
+      "id": "e2",
+      "source": "n-service",
+      "target": "n-vpc",
+      "kind": "attribute",
+      "sourceAttr": "vpc_id",
+      "targetAttr": "vpc_id"
+    },
+    {
+      "id": "e3",
+      "source": "n-service",
+      "target": "n-vpc",
+      "kind": "attribute",
+      "sourceAttr": "subnet_ids",
+      "targetAttr": "private_subnets"
+    },
+    {
+      "id": "e4",
+      "source": "n-service",
+      "target": "n-sg",
+      "kind": "attribute",
+      "sourceAttr": "client_security_group_id",
+      "targetAttr": "id"
+    },
+    {
+      "id": "e5",
+      "source": "n-service",
+      "target": "n-logs",
+      "kind": "attribute",
+      "sourceAttr": "log_bucket",
+      "targetAttr": "name"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "load_balancer_dns_name",
+      "value": { "kind": "reference", "traversal": ["module", "service", "dns_name"] },
+      "description": "Address of the service."
+    },
+    {
+      "name": "backup_bucket_arn",
+      "value": { "kind": "reference", "traversal": ["module", "backup", "arn"] },
+      "description": "ARN of the backup bucket."
+    }
+  ]
+}

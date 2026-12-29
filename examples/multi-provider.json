@@ -1,0 +1,149 @@
+{
+  "version": 3,
+  "name": "multi-provider",
+  "terraform": { "requiredVersion": ">= 1.5.0" },
+  "providers": [
+    {
+      "name": "aws",
+      "source": "hashicorp/aws",
+      "version": "~> 5.0",
+      "config": { "region": { "kind": "literal", "value": "eu-west-1" } }
+    },
+    { "name": "aws", "alias": "replica", "config": { "region": { "kind": "literal", "value": "us-east-1" } } },
+    {
+      "name": "google",
+      "source": "hashicorp/google",
+      "version": "~> 8.0",
+      "config": { "project": { "kind": "variable", "name": "google_project" } }
+    },
+    { "name": "random", "source": "hashicorp/random", "version": "~> 3.0" }
+  ],
+  "groups": [
+    { "id": "g-aws", "name": "aws" },
+    { "id": "g-google", "name": "google" }
+  ],
+  "variables": [
+    {
+      "name": "name",
+      "type": "string",
+      "description": "Prefix for every bucket.",
+      "default": { "kind": "literal", "value": "backups" }
+    },
+    { "name": "google_project", "type": "string", "description": "Google Cloud project for the archive." }
+  ],
+  "nodes": [
+    {
+      "id": "n-suffix",
+      "kind": "resource",
+      "type": "random_id",
+      "name": "suffix",
+      "position": { "x": 0, "y": 0 },
+      "attributes": {
+        "byte_length": { "kind": "literal", "value": 4 }
+      }
+    },
+    {
+      "id": "n-primary",
+      "kind": "resource",
+      "type": "aws_s3_bucket",
+      "name": "primary",
+      "groupId": "g-aws",
+      "position": { "x": 320, "y": 0 },
+      "attributes": {
+        "bucket": { "kind": "expression", "expr": "\"${var.name}-${random_id.suffix.hex}\"" }
+      }
+    },
+    {
+      "id": "n-replica",
+      "kind": "resource",
+      "type": "aws_s3_bucket",
+      "name": "replica",
+      "groupId": "g-aws",
+      "position": { "x": 320, "y": 100 },
+      "attributes": {
+        "bucket": { "kind": "expression", "expr": "\"${var.name}-replica-${random_id.suffix.hex}\"" }
+      },
+      "meta": { "provider": "aws.replica" }
+    },
+    {
+      "id": "n-v1",
+      "kind": "resource",
+      "type": "aws_s3_bucket_versioning",
+      "name": "primary",
+      "groupId": "g-aws",
+      "position": { "x": 640, "y": 0 },
+      "blocks": {
+        "versioning_configuration": [
+          { "attributes": { "status": { "kind": "literal", "value": "Enabled" } } }
+        ]
+      }
+    },
+    {
+      "id": "n-v2",
+      "kind": "resource",
+      "type": "aws_s3_bucket_versioning",
+      "name": "replica",
+      "groupId": "g-aws",
+      "position": { "x": 640, "y": 100 },
+      "blocks": {
+        "versioning_configuration": [
+          { "attributes": { "status": { "kind": "literal", "value": "Enabled" } } }
+        ]
+      },
+      "meta": { "provider": "aws.replica" }
+    },
+    {
+      "id": "n-region",
+      "kind": "data",
+      "type": "aws_region",
+      "name": "replica",
+      "groupId": "g-aws",
+      "position": { "x": 0, "y": 100 },
+      "meta": { "provider": "aws.replica" }
+    },
+    {
+      "id": "n-archive",
+      "kind": "resource",
+      "type": "google_storage_bucket",
+      "name": "archive",
+      "groupId": "g-google",
+      "position": { "x": 320, "y": 260 },
+      "attributes": {
+        "name": { "kind": "expression", "expr": "\"${var.name}-archive-${random_id.suffix.hex}\"" },
+        "location": { "kind": "literal", "value": "EU" },
+        "storage_class": { "kind": "literal", "value": "ARCHIVE" },
+        "uniform_bucket_level_access": { "kind": "literal", "value": true }
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "source": "n-v1",
+      "target": "n-primary",
+      "kind": "attribute",
+      "sourceAttr": "bucket",
+      "targetAttr": "id"
+    },
+    {
+      "id": "e2",
+      "source": "n-v2",
+      "target": "n-replica",
+      "kind": "attribute",
+      "sourceAttr": "bucket",
+      "targetAttr": "id"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "replica_region",
+      "value": { "kind": "reference", "traversal": ["data", "aws_region", "replica", "name"] },
+      "description": "Region the replica is in."
+    },
+    {
+      "name": "archive_url",
+      "value": { "kind": "reference", "traversal": ["google_storage_bucket", "archive", "url"] },
+      "description": "Address of the archive bucket."
+    }
+  ]
+}

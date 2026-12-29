@@ -1,6 +1,8 @@
 package tfexec
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -94,8 +96,32 @@ func TestLineWriterAlwaysReportsFullWrite(t *testing.T) {
 
 func TestLookupReportsMissingBinary(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	if _, err := Lookup(); err != ErrNotFound {
 		t.Errorf("Lookup() error = %v, want ErrNotFound", err)
+	}
+}
+
+// The user's own terraform always wins over the downloaded one.
+func TestLookupPrefersPath(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	own, err := ownPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	theirs := filepath.Join(bin, filepath.Base(own))
+	for _, path := range []string{own, theirs} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := Lookup(); err != nil || got != path {
+			t.Errorf("Lookup() = %q, %v, want %q", got, err, path)
+		}
 	}
 }
 

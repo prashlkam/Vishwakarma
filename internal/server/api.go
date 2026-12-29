@@ -61,10 +61,13 @@ type OutputFile struct {
 	Content string `json:"content"`
 }
 
-// MissingSchema is a provider whose schema is not available.
+// MissingSchema is a provider or module whose schema is not available. Module
+// and Version are set instead of Ref if it is a module.
 type MissingSchema struct {
-	Ref   string `json:"ref"`
-	Error string `json:"error"`
+	Ref     string `json:"ref,omitempty"`
+	Module  string `json:"module,omitempty"`
+	Version string `json:"version,omitempty"`
+	Error   string `json:"error"`
 	// Fetchable is set when fetching the schema would help.
 	Fetchable bool `json:"fetchable"`
 }
@@ -135,11 +138,17 @@ type TypesResponse struct {
 	Total   int           `json:"total"`
 }
 
-// SchemaResponse answers GET /api/schema: one type, never a whole provider.
+// SchemaResponse answers GET /api/schema: one type, never a whole provider. It
+// also answers GET /api/module.
 type SchemaResponse struct {
 	Block *schema.Block `json:"block"`
 	// Settable lists top-level arguments in the order they are written.
 	Settable []string `json:"settable"`
+	// Outputs is what edges can refer to on a module. For anything else, that is
+	// the block's own attributes.
+	Outputs []schema.Attribute `json:"outputs,omitempty"`
+	// Version is the exact version of a module from a registry.
+	Version string `json:"version,omitempty"`
 }
 
 // SchemasResponse answers GET /api/schemas.
@@ -147,16 +156,21 @@ type SchemasResponse struct {
 	Schemas []schema.Metadata `json:"schemas"`
 }
 
-// FetchRequest is the body of POST /api/schemas/fetch.
+// FetchRequest is the body of POST /api/schemas/fetch. It names either a
+// provider or a module.
 type FetchRequest struct {
-	Ref string `json:"ref"`
+	Ref     string `json:"ref,omitempty"`
+	Module  string `json:"module,omitempty"`
+	Version string `json:"version,omitempty"`
 }
 
-// FetchEvent is one line of the reply to it. The last one has Done or Error.
+// FetchEvent is one line of the reply to it. The last one has Done, the
+// source of what was fetched, or Error.
 type FetchEvent struct {
-	Log   string `json:"log,omitempty"`
-	Done  string `json:"done,omitempty"`
-	Error string `json:"error,omitempty"`
+	Log     string `json:"log,omitempty"`
+	Done    string `json:"done,omitempty"`
+	Version string `json:"version,omitempty"`
+	Error   string `json:"error,omitempty"`
 }
 
 // ErrorResponse is the body of any other failure.
